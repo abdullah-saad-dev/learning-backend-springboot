@@ -107,10 +107,10 @@ export async function logoutEverywhere() {
 /* ── Tasks ──────────────────────────────────────────────────────────── */
 
 /**
- * REAL — GET /api/tasks?title=&done=&page=&size=
+ * REAL — GET /api/tasks?title=&done=&projectId=&status=&priority=&page=&size=
  * Returns a Spring Data Page { content: [...], page: { size, number, totalElements, totalPages } }.
  */
-export async function listTasksPage({ title, done, page = 0, size = 20 } = {}) {
+export async function listTasksPage({ title, done, projectId, status, priority, page = 0, size = 20 } = {}) {
   if (!USE_LIVE_API) {
     await wait(260);
     const all = clone(FIXTURES.tasks);
@@ -129,6 +129,9 @@ export async function listTasksPage({ title, done, page = 0, size = 20 } = {}) {
   const q = new URLSearchParams();
   if (title) q.set('title', title);
   if (done !== undefined && done !== null) q.set('done', String(done));
+  if (projectId) q.set('projectId', projectId);
+  if (status) q.set('status', status);
+  if (priority) q.set('priority', priority);
   q.set('page', String(page));
   q.set('size', String(size));
   return http(`/api/tasks?${q.toString()}`);
@@ -137,17 +140,18 @@ export async function listTasksPage({ title, done, page = 0, size = 20 } = {}) {
 /**
  * REAL — GET /api/tasks
  * Fetches all pages (up to 100 per page) and returns the flat array of tasks
- * [{ id, projectId, title, details, dueDate, assigneeId, createdAt, done, version }]
+ * [{ id, projectId, taskKey, taskNumber, title, details, status, priority,
+ *    dueDate, assigneeId, createdAt, done, version }]
  * for every project the caller belongs to.
  */
-export async function listTasks({ title, done } = {}) {
+export async function listTasks({ title, done, projectId, status, priority } = {}) {
   if (!USE_LIVE_API) { await wait(260); return clone(FIXTURES.tasks); }
-  const first = await listTasksPage({ title, done, page: 0, size: 100 });
+  const first = await listTasksPage({ title, done, projectId, status, priority, page: 0, size: 100 });
   if (Array.isArray(first)) return first;
   const items = [...(first?.content || [])];
   const totalPages = first?.page?.totalPages ?? 1;
   for (let p = 1; p < totalPages; p += 1) {
-    const next = await listTasksPage({ title, done, page: p, size: 100 });
+    const next = await listTasksPage({ title, done, projectId, status, priority, page: p, size: 100 });
     if (next?.content?.length) items.push(...next.content);
   }
   return items;
@@ -167,10 +171,29 @@ export async function createTask(body) {
 
 /** REAL — PATCH /api/tasks/{id}/done { done, version }. Sending the version is what makes a 409 possible. */
 export async function setDone(id, done, version) {
-  if (!USE_LIVE_API) { await wait(180); return { id, done, version: version + 1 }; }
+  if (!USE_LIVE_API) {
+    await wait(180);
+    return { id, done, status: done ? 'DONE' : 'TODO', version: version + 1 };
+  }
   return http(`/api/tasks/${id}/done`, {
     method: 'PATCH',
     body: JSON.stringify({ done, version })
+  });
+}
+
+/** REAL — PATCH /api/tasks/{id}/status { status, priority?, version }. */
+export async function updateTaskStatus(id, { status, priority, version }) {
+  if (!USE_LIVE_API) {
+    await wait(180);
+    const body = { id, status, done: status === 'DONE', version: version + 1 };
+    if (priority) body.priority = priority;
+    return body;
+  }
+  const payload = { status, version };
+  if (priority) payload.priority = priority;
+  return http(`/api/tasks/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
   });
 }
 

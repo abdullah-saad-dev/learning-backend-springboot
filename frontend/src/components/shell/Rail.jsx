@@ -1,111 +1,140 @@
-import { PRODUCT } from '../../config.js';
-import { InboxIcon } from '../Icon.jsx';
+import { useState } from 'react';
+import { isTaskClosed } from '../../lib/tasks.js';
+import {
+  UserCheckIcon,
+  LayersIcon,
+  ProjectCubeIcon,
+  SearchIcon,
+  ComposeIcon,
+  ChevronDownIcon
+} from '../Icon.jsx';
 import ProjectGroup from './ProjectGroup.jsx';
 import AccountMenu from './AccountMenu.jsx';
 
-/**
- * The left rail: organized into two clear sections — "My Tasks" and "My Projects".
- */
 export default function Rail({
   me,
   projects,
   tasks,
   view,
   onView,
+  onOpenPalette,
   onNewTask,
   onNewProject,
   onOpenProfile,
   onLogout
 }) {
+  const [workspaceOpen, setWorkspaceOpen] = useState(true);
+
   const led = projects.filter((p) => p.role === 'LEADER' || p.role === 'MANAGER');
   const joined = projects.filter((p) => p.role !== 'LEADER' && p.role !== 'MANAGER');
 
-  const openMine = tasks.filter((t) => t.assigneeId === me.id && !t.done).length;
-  const openAll = tasks.filter((t) => !t.done).length;
-  const openCountFor = (p) => tasks.filter((t) => t.projectId === p.id && !t.done).length;
+  const openMine = tasks.filter((t) => t.assigneeId === me.id && !isTaskClosed(t)).length;
+  const openAll = tasks.filter((t) => !isTaskClosed(t)).length;
+  const openCountFor = (p) => tasks.filter((t) => t.projectId === p.id && !isTaskClosed(t)).length;
 
   return (
     <nav className="rail" aria-label="Workspace navigation">
-      {/* One continuous rule down the rail. Every project notch sits on it. */}
-      <div className="spine rail-spine" aria-hidden="true" />
+      {/* ── Top Switcher + Search / Compose ── */}
+      <div className="rail-top">
+        <AccountMenu me={me} onOpenProfile={onOpenProfile} onLogout={onLogout} />
 
-      <div className="rail-head">
-        <div className="wordmark"><i />{PRODUCT}</div>
-        <span className="kbd" title="Command palette (Ctrl+K)">⌘K</span>
-      </div>
-
-      <div className="rail-scroll">
-        {/* ── Section 1: My Tasks ── */}
-        <div className="rail-section">
-          <div className="rail-section-head">
-            <span className="mono">My Tasks</span>
-            <button
-              type="button"
-              className="group-add-btn"
-              onClick={onNewTask}
-              title="Create a new task"
-            >
-              + Task
-            </button>
-          </div>
+        <div className="rail-top-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenPalette}
+            title="Search & commands (Ctrl+K)"
+            aria-label="Search and commands"
+          >
+            <SearchIcon size={14} />
+          </button>
 
           <button
-            className="nav-item"
+            type="button"
+            className="icon-btn compose-btn"
+            onClick={onNewTask}
+            title="New task"
+            aria-label="New task"
+          >
+            <ComposeIcon size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Scrollable Navigation ── */}
+      <div className="rail-scroll">
+        <div className="rail-section-list">
+          <button
+            type="button"
+            className="rail-item"
             aria-current={view.type === 'mine' ? 'true' : 'false'}
             onClick={() => onView({ type: 'mine' })}
           >
-            <InboxIcon /> Assigned to me <span className="count">{openMine}</span>
+            <UserCheckIcon />
+            <span className="rail-item-label">My tasks</span>
+            {openMine > 0 && <span className="rail-count">{openMine}</span>}
           </button>
 
           <button
-            className="nav-item"
+            type="button"
+            className="rail-item"
             aria-current={view.type === 'all' ? 'true' : 'false'}
             onClick={() => onView({ type: 'all' })}
           >
-            <InboxIcon /> All workspace tasks <span className="count">{openAll}</span>
+            <LayersIcon />
+            <span className="rail-item-label">All tasks</span>
+            {openAll > 0 && <span className="rail-count">{openAll}</span>}
           </button>
         </div>
 
-        {/* ── Section 2: My Projects ── */}
-        <div className="rail-section">
-          <div className="rail-section-head">
-            <span className="mono">My Projects</span>
+        <div className="rail-group">
+          <div className="rail-group-head">
             <button
               type="button"
-              className="group-add-btn"
-              onClick={onNewProject}
-              title="Create a new project"
+              className="rail-group-toggle"
+              aria-expanded={workspaceOpen}
+              onClick={() => setWorkspaceOpen((v) => !v)}
             >
-              + Project
+              <span>Workspace</span>
+              <span className={`rail-caret${workspaceOpen ? '' : ' closed'}`}>
+                <ChevronDownIcon size={10} />
+              </span>
             </button>
           </div>
 
-          <button
-            className="nav-item"
-            aria-current={view.type === 'projects' ? 'true' : 'false'}
-            onClick={() => onView({ type: 'projects' })}
-          >
-            <InboxIcon /> Projects overview <span className="count">{projects.length}</span>
-          </button>
-
-          <ProjectGroup
-            label="You lead"
-            projects={led}
-            view={view}
-            openCountFor={openCountFor}
-            onView={onView}
-          />
-          <ProjectGroup
-            label="You are in"
-            projects={joined}
-            view={view}
-            openCountFor={openCountFor}
-            onView={onView}
-          />
+          {workspaceOpen && (
+            <div className="rail-group-list">
+              <button
+                type="button"
+                className="rail-item"
+                aria-current={view.type === 'projects' ? 'true' : 'false'}
+                onClick={() => onView({ type: 'projects' })}
+              >
+                <ProjectCubeIcon size={14} />
+                <span className="rail-item-label">Projects</span>
+                {projects.length > 0 && <span className="rail-count">{projects.length}</span>}
+              </button>
+            </div>
+          )}
         </div>
-      </div>
 
-      <AccountMenu me={me} onOpenProfile={onOpenProfile} onLogout={onLogout} />
+        <ProjectGroup
+          label="You lead"
+          projects={led}
+          view={view}
+          openCountFor={openCountFor}
+          onView={onView}
+          onNewProject={onNewProject}
+        />
+
+        <ProjectGroup
+          label="You are in"
+          projects={joined}
+          view={view}
+          openCountFor={openCountFor}
+          onView={onView}
+        />
+      </div>
     </nav>
   );
 }

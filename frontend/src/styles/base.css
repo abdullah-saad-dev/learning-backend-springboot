@@ -1,34 +1,37 @@
 /* ══════════════════════════════════════════════════════════════════
    TOKENS
-   Gold and blue are load-bearing: gold = you lead this project,
-   blue = you are a member. Neither is ever used decoratively.
+   Whisper-quiet obsidian frame + bordered inner canvas.
+   Gold = you lead this project, Blue = you are a member.
    ══════════════════════════════════════════════════════════════ */
 :root {
-  --void:      #07080A;
-  --panel:     #0D0F11;
-  --raised:    #131619;
-  --raised-hi: #191D21;
-  --line:      #1E2225;
-  --line-hi:   #2B3138;
+  --void:      #08090A;
+  --canvas:    #0F1012;
+  --panel:     #121316;
+  --raised:    #17191D;
+  --raised-hi: #1F2228;
+  --line:      #1D1F24;
+  --line-hi:   #2A2D35;
 
-  --txt:       #EAECEF;
-  --txt-dim:   #9198A1;
-  --txt-mute:  #616872;
+  --txt:       #ECEEF0;
+  --txt-dim:   #9BA1A9;
+  --txt-mute:  #666D77;
 
   --gold:      #E0A93B;
-  --gold-deep: #6E5218;
+  --gold-deep: #5C461A;
   --blue:      #4D8BF5;
   --blue-deep: #223F6F;
   --warn:      #E0603F;
   --ok:        #4FA97B;
+  --cyan:      #38BDF8;
+  --amber:     #EAB308;
 
   --display: 'Familjen Grotesk', 'Segoe UI', system-ui, sans-serif;
   --sans:    'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
   --mono:    'IBM Plex Mono', ui-monospace, 'Cascadia Mono', monospace;
 
-  --rail: 248px;
-  --r-sm: 5px;
-  --r-md: 8px;
+  --rail: 232px;
+  --r-sm: 6px;
+  --r-md: 9px;
   --ease: cubic-bezier(.22,.61,.36,1);
 }
 
@@ -42,7 +45,7 @@ html, body, #root {
 body {
   background: var(--void);
   color: var(--txt);
-  font: 400 14px/1.5 var(--sans);
+  font: 400 13.5px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -52,39 +55,41 @@ button { cursor: pointer; background: none; border: none; padding: 0; }
 a { color: inherit; }
 
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 1.5px solid var(--blue);
   outline-offset: 2px;
-  border-radius: 3px;
+  border-radius: 4px;
 }
 
-::selection { background: var(--gold-deep); color: #fff; }
+::selection { background: rgba(77, 139, 245, 0.28); color: #fff; }
 
-/* Default scrollbars render as a bright seam down a black interface. */
 :root {
   scrollbar-width: thin;
-  scrollbar-color: var(--line-hi) transparent;
+  scrollbar-color: #252830 transparent;
 }
-::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: var(--line-hi);
-  border: 3px solid transparent;
+  background: #252830;
+  border: 2px solid transparent;
   background-clip: content-box;
   border-radius: 6px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #39424B;
-  border: 3px solid transparent;
+  background: #363B46;
+  border: 2px solid transparent;
   background-clip: content-box;
 }
 
-/* Utility ------------------------------------------------------- */
 .mono {
   font-family: var(--mono);
   font-size: 11px;
-  letter-spacing: .06em;
-  text-transform: uppercase;
+  letter-spacing: .04em;
   color: var(--txt-mute);
+}
+.muted-copy {
+  font-size: 13px;
+  color: var(--txt-mute);
+  line-height: 1.5;
 }
 .sr {
   position: absolute; width: 1px; height: 1px;

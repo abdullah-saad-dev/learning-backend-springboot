@@ -1,97 +1,18 @@
-import { roleClass, roleLabel, isSolo } from '../../lib/roles.js';
+import { roleClass, isLead } from '../../lib/roles.js';
+import { isTaskClosed } from '../../lib/tasks.js';
 import { fmtDate } from '../../lib/dates.js';
+import {
+  ProjectCubeIcon,
+  PriorityIcon,
+  StatusIcon,
+  UsersIcon,
+  PlusIcon
+} from '../Icon.jsx';
 
-function statusLabel(status) {
-  if (!status) return 'In progress';
-  return status.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
-}
-
-function ProjectCard({ project, tasks, onOpenProject, onOpenMembers, onNewTaskForProject }) {
-  const projectTasks = tasks.filter((t) => t.projectId === project.id);
-  const openCount = projectTasks.filter((t) => !t.done).length;
-  const doneCount = projectTasks.filter((t) => t.done).length;
-  const totalCount = projectTasks.length;
-  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
-  const rClass = roleClass(project);
-
-  return (
-    <div className={`pcard ${rClass}`}>
-      <div className="pcard-top">
-        <div style={{ minWidth: 0 }}>
-          <div className="pcard-title-row">
-            <button
-              type="button"
-              className="pcard-title"
-              onClick={() => onOpenProject(project.id)}
-            >
-              {project.name}
-            </button>
-            <span className={`role-chip ${rClass}`}>
-              <i />{roleLabel(project)}
-            </span>
-            {isSolo(project) && <span className="solo-tag">solo</span>}
-          </div>
-          {project.description && (
-            <p className="pcard-desc">{project.description}</p>
-          )}
-        </div>
-
-        <div className="pcard-actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ padding: '5px 10px', fontSize: '12px' }}
-            onClick={() => onOpenMembers(project)}
-          >
-            {project.memberCount || 1} {(project.memberCount || 1) === 1 ? 'member' : 'members'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ padding: '5px 10px', fontSize: '12px' }}
-            onClick={() => onNewTaskForProject(project.id)}
-          >
-            + Task
-          </button>
-          <button
-            type="button"
-            className="btn btn-cta-outline"
-            style={{ padding: '5px 11px', fontSize: '12px' }}
-            onClick={() => onOpenProject(project.id)}
-          >
-            View tasks →
-          </button>
-        </div>
-      </div>
-
-      <div className="pcard-foot">
-        <div className="pcard-meta">
-          <span className="mono">{statusLabel(project.status)}</span>
-          {project.priority && (
-            <>
-              <span>·</span>
-              <span className="mono">{project.priority}</span>
-            </>
-          )}
-          {project.dueDate && (
-            <>
-              <span>·</span>
-              <span className="mono">Due {fmtDate(project.dueDate)}</span>
-            </>
-          )}
-        </div>
-
-        <div className="pcard-progress">
-          <span className="mono">
-            {openCount} open · {doneCount} done
-          </span>
-          <div className="pcard-bar" title={`${pct}% completed`}>
-            <span style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+function priorityLabel(p) {
+  if (!p) return '—';
+  const s = p.toLowerCase();
+  return s[0].toUpperCase() + s.slice(1);
 }
 
 export default function ProjectsView({
@@ -101,24 +22,21 @@ export default function ProjectsView({
   roleFilter,
   onOpenProject,
   onOpenMembers,
-  onNewProject,
-  onNewTaskForProject
+  onNewProject
 }) {
   const needle = (query || '').trim().toLowerCase();
   const filtered = projects.filter((p) => {
-    const isLead = p.role === 'LEADER' || p.role === 'MANAGER';
-    if (roleFilter === 'lead' && !isLead) return false;
-    if (roleFilter === 'member' && isLead) return false;
+    const lead = isLead(p.role);
+    if (roleFilter === 'lead' && !lead) return false;
+    if (roleFilter === 'member' && lead) return false;
     if (needle) {
       const inName = p.name?.toLowerCase().includes(needle);
       const inDesc = p.description?.toLowerCase().includes(needle);
-      if (!inName && !inDesc) return false;
+      const inKey = p.keyPrefix?.toLowerCase().includes(needle);
+      if (!inName && !inDesc && !inKey) return false;
     }
     return true;
   });
-
-  const led = filtered.filter((p) => p.role === 'LEADER' || p.role === 'MANAGER');
-  const joined = filtered.filter((p) => p.role !== 'LEADER' && p.role !== 'MANAGER');
 
   if (projects.length === 0) {
     return (
@@ -126,8 +44,9 @@ export default function ProjectsView({
         <div className="empty">
           <h3>No projects yet</h3>
           <p>Create your first project to organize tasks and collaborate with your team.</p>
-          <button type="button" className="btn btn-cta" onClick={onNewProject}>
-            + New project
+          <button type="button" className="btn-ghost-clean bordered" onClick={onNewProject}>
+            <PlusIcon size={13} />
+            <span>New project</span>
           </button>
         </div>
       </div>
@@ -139,53 +58,95 @@ export default function ProjectsView({
       <div className="list">
         <div className="empty">
           <h3>No matching projects</h3>
-          <p>Try a different search or switch the role filter above.</p>
+          <p>Try a different filter or search query.</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="list projects-board">
-      {led.length > 0 && (
-        <section className="psection">
-          <div className="psection-head">
-            <span className="mono">Projects you lead ({led.length})</span>
-          </div>
-          <div className="pgrid">
-            {led.map((p) => (
-              <ProjectCard
-                key={p.id}
-                project={p}
-                tasks={tasks}
-                onOpenProject={onOpenProject}
-                onOpenMembers={onOpenMembers}
-                onNewTaskForProject={onNewTaskForProject}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+    <div className="list flat-list">
+      <div className="ptable" role="table" aria-label="Projects">
+        <div className="ptable-head" role="row">
+          <span role="columnheader" className="col-name">Name</span>
+          <span role="columnheader" className="col-role">Role</span>
+          <span role="columnheader" className="col-prio">Priority</span>
+          <span role="columnheader" className="col-members">Members</span>
+          <span role="columnheader" className="col-date">Target date</span>
+          <span role="columnheader" className="col-count">Tasks</span>
+          <span role="columnheader" className="col-status">Status</span>
+        </div>
 
-      {joined.length > 0 && (
-        <section className="psection">
-          <div className="psection-head">
-            <span className="mono">Projects you are in ({joined.length})</span>
-          </div>
-          <div className="pgrid">
-            {joined.map((p) => (
-              <ProjectCard
-                key={p.id}
-                project={p}
-                tasks={tasks}
-                onOpenProject={onOpenProject}
-                onOpenMembers={onOpenMembers}
-                onNewTaskForProject={onNewTaskForProject}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+        <div className="ptable-body" role="rowgroup">
+          {filtered.map((project) => {
+            const projectTasks = tasks.filter((t) => t.projectId === project.id);
+            const total = projectTasks.length;
+            const done = projectTasks.filter((t) => isTaskClosed(t)).length;
+            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            const rCls = roleClass(project);
+
+            return (
+              <div
+                key={project.id}
+                role="row"
+                className="ptable-row"
+                onClick={() => onOpenProject(project.id)}
+              >
+                <div role="cell" className="col-name">
+                  <ProjectCubeIcon size={15} className={`cube-role ${rCls}`} />
+                  <span className="ptable-name">{project.name}</span>
+                  {project.keyPrefix && (
+                    <span className="task-key">{project.keyPrefix}</span>
+                  )}
+                </div>
+
+                <div role="cell" className="col-role">
+                  <span className={`role-text ${rCls}`}>
+                    <i />
+                    {isLead(project.role) ? 'Lead' : 'Member'}
+                  </span>
+                </div>
+
+                <div role="cell" className="col-prio">
+                  <PriorityIcon priority={project.priority || 'NONE'} size={12} />
+                  <span>{priorityLabel(project.priority)}</span>
+                </div>
+
+                <div role="cell" className="col-members">
+                  <button
+                    type="button"
+                    className="ptable-members-btn"
+                    title="View project members"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenMembers(project);
+                    }}
+                  >
+                    <UsersIcon size={13} />
+                    <span>{project.memberCount || 1}</span>
+                  </button>
+                </div>
+
+                <div role="cell" className="col-date">
+                  {project.dueDate ? fmtDate(project.dueDate) : '—'}
+                </div>
+
+                <div role="cell" className="col-count">
+                  {total}
+                </div>
+
+                <div role="cell" className="col-status">
+                  <StatusIcon status={project.status || 'IN_PROGRESS'} size={14} />
+                  <span className="ptable-pct">{pct}%</span>
+                  <span className="ptable-bar" aria-hidden="true">
+                    <span style={{ width: `${pct}%` }} />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

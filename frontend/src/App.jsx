@@ -1,17 +1,20 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { USE_LIVE_API } from './config.js';
 import * as api from './api/index.js';
+import { isTaskClosed, priorityMeta } from './lib/tasks.js';
 
 import AuthScreen from './components/auth/AuthScreen.jsx';
 import Rail from './components/shell/Rail.jsx';
 import TopBar from './components/shell/TopBar.jsx';
 import TaskList from './components/tasks/TaskList.jsx';
 import ProjectsView from './components/projects/ProjectsView.jsx';
+import ProjectOverview from './components/projects/ProjectOverview.jsx';
 import Inspector from './components/tasks/Inspector.jsx';
 import Palette from './components/overlays/Palette.jsx';
 import ConfirmSheet from './components/overlays/ConfirmSheet.jsx';
 import NewTaskSheet from './components/overlays/NewTaskSheet.jsx';
 import NewProjectSheet from './components/overlays/NewProjectSheet.jsx';
+import EditProjectSheet from './components/overlays/EditProjectSheet.jsx';
 import MembersSheet from './components/overlays/MembersSheet.jsx';
 import ProfileSheet from './components/overlays/ProfileSheet.jsx';
 
@@ -28,9 +31,13 @@ function emptyCopyFor({ query, filter, view, hasProjects }) {
     return { title: 'No task matches that search',
              body: 'Try a shorter word, or clear the search to see the whole list.' };
   }
+  if (filter === 'backlog') {
+    return { title: 'No backlog tasks',
+             body: 'Unscheduled or parked work lands here.' };
+  }
   if (filter === 'done') {
-    return { title: 'Nothing finished here yet',
-             body: 'Completed tasks collect here as you close them.' };
+    return { title: 'Nothing closed here yet',
+             body: 'Completed and cancelled tasks collect here.' };
   }
   if (view.type === 'mine') {
     return { title: 'No open tasks assigned to you',
@@ -46,25 +53,33 @@ export default function App() {
 
   const [projects, setProjects] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [membersByProject, setMembersByProject] = useState({});
 
   const [view, setView] = useState({ type: 'mine' });
+  const [projectTab, setProjectTab] = useState('tasks');
+  const [showProjectSidebar, setShowProjectSidebar] = useState(true);
   const [filter, setFilter] = useState('open');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [priorityFilter, setPriorityFilter] = useState('all');
+  const [groupBy, setGroupBy] = useState(() => localStorage.getItem('managable.groupBy') || 'status');
+  const [sortBy, setSortBy] = useState(() => localStorage.getItem('managable.sortBy') || 'priority');
   const [projectRoleFilter, setProjectRoleFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [conflictOn, setConflictOn] = useState(null);
 
   /**
-   * Tasks whose done-state was toggled during the current view/filter session stay
-   * visible in place (marked or unmarked) so an accidental press can be immediately
-   * undone in-place. Switching views or re-opening the filter tab clears this set.
+   * Tasks whose done/status state was changed during the current view/filter session stay
+   * visible in place so an accidental press can be immediately undone in-place.
    */
   const [stickyTaskIds, setStickyTaskIds] = useState(() => new Set());
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newTaskProjectId, setNewTaskProjectId] = useState(null);
+  const [newTaskDefaultStatus, setNewTaskDefaultStatus] = useState('TODO');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [editProject, setEditProject] = useState(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [membersProjectId, setMembersProjectId] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -257,12 +272,27 @@ export default function App() {
     return () => { live = false; };
   }, []);
 
+  const loadMembersForProjects = useCallback(async (projectList) => {
+    const entries = await Promise.all(
+      (projectList || []).map(async (p) => {
+        try {
+          const list = await api.listMembers(p.id);
+          return [p.id, list || []];
+        } catch {
+          return [p.id, []];
+        }
+      })
+    );
+    setMembersByProject(Object.fromEntries(entries));
+  }, []);
+
   const reloadData = useCallback(async () => {
     const [p, t] = await Promise.all([api.listProjects(), api.listTasks()]);
     setProjects(p);
     setTasks(t);
+    loadMembersForProjects(p);
     return { projects: p, tasks: t };
-  }, []);
+  }, [loadMembersForProjects]);
 
   useEffect(() => {
     if (!me) return;
@@ -272,12 +302,21 @@ export default function App() {
         if (!live) return;
         setProjects(p);
         setTasks(t);
+        loadMembersForProjects(p);
       })
       .catch(() => {
         if (live) notify('Could not load workspace data.');
       });
     return () => { live = false; };
-  }, [me, notify]);
+  }, [me, notify, loadMembersForProjects]);
+
+  useEffect(() => {
+    try { localStorage.setItem('managable.groupBy', groupBy); } catch {}
+  }, [groupBy]);
+
+  useEffect(() => {
+    try { localStorage.setItem('managable.sortBy', sortBy); } catch {}
+  }, [sortBy]);
 
   useEffect(() => {
     if (!me) return;
@@ -302,17 +341,58 @@ export default function App() {
   );
 
   const activeProject = view.type === 'project' ? projectsById[view.id] : null;
+  const effectiveGroupBy = activeProject && groupBy === 'project' ? 'status' : groupBy;
+
+  const scopedTasks = useMemo(() => {
+    if (view.type === 'mine') return tasks.filter((t) => t.assigneeId === me?.id);
+    if (view.type === 'project') return tasks.filter((t) => t.projectId === view.id);
+    return tasks;
+  }, [tasks, view, me]);
 
   const visible = useMemo(() => {
-    let list = tasks;
-    if (view.type === 'mine') list = list.filter((t) => t.assigneeId === me?.id);
-    if (view.type === 'project') list = list.filter((t) => t.projectId === view.id);
-    if (filter === 'open') list = list.filter((t) => !t.done || stickyTaskIds.has(t.id));
-    if (filter === 'done') list = list.filter((t) => t.done || stickyTaskIds.has(t.id));
+    let list = scopedTasks;
+    if (filter === 'open') {
+      list = list.filter((t) => {
+        const st = t.status || (t.done ? 'DONE' : 'TODO');
+        return (st !== 'DONE' && st !== 'CANCELLED' && st !== 'BACKLOG') || stickyTaskIds.has(t.id);
+      });
+    } else if (filter === 'backlog') {
+      list = list.filter((t) => (t.status || 'TODO') === 'BACKLOG' || stickyTaskIds.has(t.id));
+    } else if (filter === 'done') {
+      list = list.filter((t) => isTaskClosed(t) || stickyTaskIds.has(t.id));
+    }
+    if (statusFilter !== 'all') {
+      list = list.filter((t) => (t.status || (t.done ? 'DONE' : 'TODO')) === statusFilter || stickyTaskIds.has(t.id));
+    }
+    if (priorityFilter !== 'all') {
+      list = list.filter((t) => (t.priority || 'NONE') === priorityFilter);
+    }
     const needle = query.trim().toLowerCase();
-    if (needle) list = list.filter((t) => t.title.toLowerCase().includes(needle));
-    return list;
-  }, [tasks, view, filter, query, me, stickyTaskIds]);
+    if (needle) {
+      list = list.filter((t) =>
+        t.title.toLowerCase().includes(needle)
+        || (t.taskKey && t.taskKey.toLowerCase().includes(needle))
+      );
+    }
+    const sorted = [...list];
+    if (sortBy === 'priority') {
+      sorted.sort((a, b) => {
+        const diff = priorityMeta(b.priority).weight - priorityMeta(a.priority).weight;
+        if (diff !== 0) return diff;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+    } else if (sortBy === 'dueDate') {
+      sorted.sort((a, b) => {
+        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        if (a.dueDate) return -1;
+        if (b.dueDate) return 1;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+    } else {
+      sorted.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    }
+    return sorted;
+  }, [scopedTasks, filter, statusFilter, priorityFilter, query, sortBy, stickyTaskIds]);
 
   /**
    * Optimistic toggle with per-task request serialization and in-place sticky visibility:
@@ -324,12 +404,14 @@ export default function App() {
    */
   const toggle = useCallback((task) => {
     const nextDone = !task.done;
+    const prevStatus = task.status || (task.done ? 'DONE' : 'TODO');
+    const nextStatus = nextDone ? 'DONE' : (prevStatus === 'DONE' ? 'TODO' : prevStatus);
     setStickyTaskIds((prev) => {
       const next = new Set(prev);
       next.add(task.id);
       return next;
     });
-    setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, done: nextDone } : t)));
+    setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, done: nextDone, status: nextStatus } : t)));
 
     const prevChain = toggleChainsRef.current.get(task.id) || Promise.resolve();
     const nextChain = prevChain.then(async () => {
@@ -341,7 +423,7 @@ export default function App() {
           setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, ...updated } : t)));
         }
       } catch (err) {
-        setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, done: !nextDone } : t)));
+        setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, done: !nextDone, status: prevStatus } : t)));
         if (err.conflict) {
           setSelectedId(task.id);
           setConflictOn(task.id);
@@ -353,8 +435,102 @@ export default function App() {
     toggleChainsRef.current.set(task.id, nextChain);
   }, [notify]);
 
-  const goTo = useCallback((v) => {
+  const quickStatus = useCallback((task, nextStatus) => {
+    const prevStatus = task.status || (task.done ? 'DONE' : 'TODO');
+    const prevDone = task.done;
+    const nextDone = nextStatus === 'DONE';
+    setStickyTaskIds((prev) => {
+      const next = new Set(prev);
+      next.add(task.id);
+      return next;
+    });
+    setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, status: nextStatus, done: nextDone } : t)));
+
+    const prevChain = toggleChainsRef.current.get(task.id) || Promise.resolve();
+    const nextChain = prevChain.then(async () => {
+      const latest = tasksRef.current.find((t) => t.id === task.id);
+      const versionToUse = latest ? latest.version : task.version;
+      try {
+        const updated = await api.updateTaskStatus(task.id, {
+          status: nextStatus,
+          version: versionToUse
+        });
+        if (updated && typeof updated.version === 'number') {
+          setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, ...updated } : t)));
+        }
+      } catch (err) {
+        setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, status: prevStatus, done: prevDone } : t)));
+        if (err.conflict) {
+          setSelectedId(task.id);
+          setConflictOn(task.id);
+        } else {
+          notify(err.detail || 'Could not update status.');
+        }
+      }
+    });
+    toggleChainsRef.current.set(task.id, nextChain);
+  }, [notify]);
+
+  const quickPriority = useCallback((task, nextPriority) => {
+    const prevPriority = task.priority || 'NONE';
+    const currentStatus = task.status || (task.done ? 'DONE' : 'TODO');
+    setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, priority: nextPriority } : t)));
+
+    const prevChain = toggleChainsRef.current.get(task.id) || Promise.resolve();
+    const nextChain = prevChain.then(async () => {
+      const latest = tasksRef.current.find((t) => t.id === task.id);
+      const versionToUse = latest ? latest.version : task.version;
+      try {
+        const updated = await api.updateTaskStatus(task.id, {
+          status: currentStatus,
+          priority: nextPriority,
+          version: versionToUse
+        });
+        if (updated && typeof updated.version === 'number') {
+          setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, ...updated } : t)));
+        }
+      } catch (err) {
+        setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, priority: prevPriority } : t)));
+        if (err.conflict) {
+          setSelectedId(task.id);
+          setConflictOn(task.id);
+        } else {
+          notify(err.detail || 'Could not update priority.');
+        }
+      }
+    });
+    toggleChainsRef.current.set(task.id, nextChain);
+  }, [notify]);
+
+  const quickProjectUpdate = useCallback(async (project, patch) => {
+    const optimistic = { ...project, ...patch };
+    setProjects((all) => all.map((p) => (p.id === project.id ? optimistic : p)));
+    try {
+      const updated = await api.updateProject(project.id, {
+        name: project.name,
+        description: patch.description !== undefined ? patch.description : project.description,
+        priority: patch.priority !== undefined ? patch.priority : project.priority,
+        status: patch.status !== undefined ? patch.status : project.status,
+        startDate: project.startDate || null,
+        dueDate: project.dueDate || null,
+        keyPrefix: project.keyPrefix || null,
+        version: project.version
+      });
+      setProjects((all) => all.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (err) {
+      setProjects((all) => all.map((p) => (p.id === project.id ? project : p)));
+      if (err.conflict) {
+        await reloadData();
+        notify('Project changed elsewhere — reloaded.');
+      } else {
+        notify(err.detail || 'Could not update project.');
+      }
+    }
+  }, [reloadData, notify]);
+
+  const goTo = useCallback((v, tab = 'tasks') => {
     setView(v);
+    if (v.type === 'project') setProjectTab(tab);
     setSelectedId(null);
     setStickyTaskIds(new Set());
   }, []);
@@ -364,13 +540,14 @@ export default function App() {
     setStickyTaskIds(new Set());
   }, []);
 
-  const handleOpenNewTask = useCallback((defaultProjId = null) => {
+  const handleOpenNewTask = useCallback((defaultProjId = null, defaultStatus = 'TODO') => {
     if (projects.length === 0) {
       notify('Create a project first to add tasks to it.');
       setNewProjectOpen(true);
       return;
     }
     setNewTaskProjectId(typeof defaultProjId === 'string' ? defaultProjId : null);
+    setNewTaskDefaultStatus(typeof defaultStatus === 'string' ? defaultStatus : 'TODO');
     setNewTaskOpen(true);
   }, [projects.length, notify]);
 
@@ -403,10 +580,11 @@ export default function App() {
   }
 
   const isProjectsView = view.type === 'projects';
+  const isProjectOverviewOrActivity = Boolean(activeProject && projectTab !== 'tasks');
   const heading =
-    view.type === 'mine' ? 'Assigned to me'
-    : view.type === 'all' ? 'All workspace tasks'
-    : view.type === 'projects' ? 'My Projects'
+    view.type === 'mine' ? 'My tasks'
+    : view.type === 'all' ? 'All tasks'
+    : view.type === 'projects' ? 'Projects'
     : activeProject ? activeProject.name
     : 'Project';
 
@@ -416,7 +594,8 @@ export default function App() {
     <div className="shell">
       <Rail
         me={me} projects={projects} tasks={tasks} view={view}
-        onView={goTo}
+        onView={(v) => goTo(v, 'tasks')}
+        onOpenPalette={() => setPaletteOpen(true)}
         onNewTask={() => handleOpenNewTask(activeProject?.id)}
         onNewProject={() => setNewProjectOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
@@ -425,55 +604,94 @@ export default function App() {
 
       <main className="main">
         <TopBar
+          view={view}
           heading={heading}
           isProjectsView={isProjectsView}
           project={activeProject}
+          projectTab={projectTab}
+          onProjectTab={(tab) => { setProjectTab(tab); setSelectedId(null); }}
+          projectTaskCount={activeProject ? tasks.filter((t) => t.projectId === activeProject.id).length : 0}
+          showProjectSidebar={showProjectSidebar}
+          onToggleProjectSidebar={() => setShowProjectSidebar((v) => !v)}
           query={query} onQuery={setQuery}
           filter={filter} onFilter={handleFilterChange}
+          statusFilter={statusFilter}
+          onStatusFilter={(next) => { setStatusFilter(next); setStickyTaskIds(new Set()); }}
+          priorityFilter={priorityFilter}
+          onPriorityFilter={setPriorityFilter}
+          groupBy={effectiveGroupBy}
+          onGroupBy={setGroupBy}
+          sortBy={sortBy}
+          onSortBy={setSortBy}
           projectRoleFilter={projectRoleFilter}
           onProjectRoleFilter={setProjectRoleFilter}
+          onResetFilters={() => {
+            setQuery('');
+            setStatusFilter('all');
+            setPriorityFilter('all');
+            setStickyTaskIds(new Set());
+          }}
+          onNavigateProjects={() => goTo({ type: 'projects' })}
           onNewTask={() => handleOpenNewTask(activeProject?.id)}
           onNewProject={() => setNewProjectOpen(true)}
-          onOpenMembers={activeProject ? () => {
-            setMembersProjectId(activeProject.id);
-            setMembersOpen(true);
-          } : null}
         />
 
-        <div className={`board${!isProjectsView && selected ? ' with-panel' : ''}`}>
+        <div className={`board${!isProjectsView && !isProjectOverviewOrActivity && selected ? ' with-panel' : ''}`}>
           {isProjectsView ? (
             <ProjectsView
               projects={projects}
               tasks={tasks}
               query={query}
               roleFilter={projectRoleFilter}
-              onOpenProject={(projId) => goTo({ type: 'project', id: projId })}
+              onOpenProject={(projId) => goTo({ type: 'project', id: projId }, 'overview')}
               onOpenMembers={(proj) => {
                 setMembersProjectId(proj.id);
                 setMembersOpen(true);
               }}
               onNewProject={() => setNewProjectOpen(true)}
-              onNewTaskForProject={(projId) => handleOpenNewTask(projId)}
+            />
+          ) : isProjectOverviewOrActivity ? (
+            <ProjectOverview
+              project={activeProject}
+              tasks={tasks}
+              members={membersByProject[activeProject.id] || []}
+              tab={projectTab}
+              showSidebar={showProjectSidebar}
+              onSwitchTab={(tab) => setProjectTab(tab)}
+              onQuickUpdate={quickProjectUpdate}
+              onOpenMembers={(proj) => {
+                setMembersProjectId(proj.id);
+                setMembersOpen(true);
+              }}
+              onEditProject={(proj) => setEditProject(proj)}
             />
           ) : (
             <TaskList
-              tasks={visible} projects={projects} selected={selected}
+              tasks={visible}
+              projects={projects}
+              membersByProject={membersByProject}
+              me={me}
+              groupBy={effectiveGroupBy}
+              showProject={view.type !== 'project'}
+              selected={selected}
               onSelect={(t) => { setSelectedId(t.id); setConflictOn(null); }}
-              onToggle={toggle}
-              onNewTask={() => handleOpenNewTask(activeProject?.id)}
+              onQuickStatus={quickStatus}
+              onQuickPriority={quickPriority}
+              onNewTask={(defaultStatus = 'TODO') => handleOpenNewTask(activeProject?.id, defaultStatus)}
               onNewProject={() => setNewProjectOpen(true)}
               emptyFor={emptyCopyFor({ query, filter, view, hasProjects: projects.length > 0 })}
             />
           )}
 
-          {!isProjectsView && selected && (
+          {!isProjectsView && !isProjectOverviewOrActivity && selected && (
             <Inspector
               task={selected}
               project={projectsById[selected.projectId]}
               me={me}
               conflict={conflictOn === selected.id}
               onConflict={(id) => setConflictOn(id)}
-              onToggle={toggle}
+              onQuickStatus={quickStatus}
+              onQuickPriority={quickPriority}
               onResolve={async () => {
                 await reloadData();
                 setConflictOn(null);
@@ -493,8 +711,18 @@ export default function App() {
       {paletteOpen && (
         <Palette
           projects={projects}
+          tasks={tasks}
           onClose={() => setPaletteOpen(false)}
           onView={goTo}
+          onSelectTask={(task) => {
+            setView({ type: 'project', id: task.projectId });
+            setFilter('all');
+            setStatusFilter('all');
+            setPriorityFilter('all');
+            setSelectedId(task.id);
+            setConflictOn(null);
+            setStickyTaskIds(new Set());
+          }}
           onNewTask={() => handleOpenNewTask(activeProject?.id)}
           onNewProject={() => setNewProjectOpen(true)}
           onLogout={setConfirmScope}
@@ -505,11 +733,13 @@ export default function App() {
         <NewTaskSheet
           projects={projects}
           defaultProjectId={newTaskProjectId || activeProject?.id}
-          onClose={() => { setNewTaskOpen(false); setNewTaskProjectId(null); }}
+          defaultStatus={newTaskDefaultStatus}
+          onClose={() => { setNewTaskOpen(false); setNewTaskProjectId(null); setNewTaskDefaultStatus('TODO'); }}
           onCreated={(created) => {
             setTasks((all) => [created, ...all]);
             setNewTaskOpen(false);
             setNewTaskProjectId(null);
+            setNewTaskDefaultStatus('TODO');
             setSelectedId(created.id);
             notify('Task created.');
           }}
@@ -521,11 +751,29 @@ export default function App() {
           onClose={() => setNewProjectOpen(false)}
           onCreated={(created) => {
             setProjects((all) => [created, ...all]);
+            setMembersByProject((prev) => ({
+              ...prev,
+              [created.id]: [{ id: me.id, username: me.username, email: me.email, role: 'MANAGER' }]
+            }));
             setNewProjectOpen(false);
             setView({ type: 'project', id: created.id });
             setSelectedId(null);
             setStickyTaskIds(new Set());
             notify('Project created.');
+          }}
+        />
+      )}
+
+      {editProject && (
+        <EditProjectSheet
+          project={editProject}
+          onClose={() => setEditProject(null)}
+          onReload={() => reloadData()}
+          onSaved={(updated) => {
+            setProjects((all) => all.map((p) => (p.id === updated.id ? updated : p)));
+            setEditProject(null);
+            reloadData();
+            notify('Project updated.');
           }}
         />
       )}

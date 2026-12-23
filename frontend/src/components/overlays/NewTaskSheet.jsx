@@ -1,12 +1,15 @@
 import { useState, useEffect } from 'react';
 import * as api from '../../api/index.js';
+import { TASK_STATUSES, TASK_PRIORITIES } from '../../lib/tasks.js';
 
-export default function NewTaskSheet({ projects, defaultProjectId, onClose, onCreated }) {
+export default function NewTaskSheet({ projects, defaultProjectId, defaultStatus = 'TODO', onClose, onCreated }) {
   const initialProject = defaultProjectId || projects[0]?.id || '';
   const [form, setForm] = useState({
     projectId: initialProject,
     title: '',
     details: '',
+    status: defaultStatus || 'TODO',
+    priority: 'NONE',
     dueDate: '',
     assigneeId: ''
   });
@@ -50,7 +53,9 @@ export default function NewTaskSheet({ projects, defaultProjectId, onClose, onCr
         projectId: form.projectId,
         title: form.title.trim(),
         details: form.details.trim() || null,
-        done: false,
+        status: form.status,
+        priority: form.priority,
+        done: form.status === 'DONE',
         dueDate: form.dueDate || null,
         assigneeId: form.assigneeId || null
       });
@@ -93,6 +98,26 @@ export default function NewTaskSheet({ projects, defaultProjectId, onClose, onCr
               <label htmlFor="nt-details">Details</label>
               <textarea id="nt-details" value={form.details} onChange={set('details')}
                         placeholder="Context, acceptance criteria, or notes…" />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="nt-status">Status</label>
+                <select id="nt-status" value={form.status} onChange={set('status')}>
+                  {TASK_STATUSES.map((s) => (
+                    <option key={s.value} value={s.value}>{s.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="nt-priority">Priority</label>
+                <select id="nt-priority" value={form.priority} onChange={set('priority')}>
+                  {TASK_PRIORITIES.map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>

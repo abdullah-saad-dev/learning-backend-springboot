@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import * as api from '../../api/index.js';
+import { deriveKeyPrefix } from '../../lib/tasks.js';
 
 export default function NewProjectSheet({ onClose, onCreated }) {
   const today = new Date().toISOString().slice(0, 10);
@@ -7,6 +8,7 @@ export default function NewProjectSheet({ onClose, onCreated }) {
 
   const [form, setForm] = useState({
     name: '',
+    keyPrefix: '',
     description: '',
     priority: 'MEDIUM',
     status: 'IN_PROGRESS',
@@ -29,6 +31,7 @@ export default function NewProjectSheet({ onClose, onCreated }) {
     try {
       const created = await api.createProject({
         name: form.name.trim(),
+        keyPrefix: form.keyPrefix.trim() ? form.keyPrefix.trim().toUpperCase() : null,
         description: form.description.trim() || null,
         priority: form.priority,
         status: form.status,
@@ -55,10 +58,26 @@ export default function NewProjectSheet({ onClose, onCreated }) {
           <div className="sheet-body">
             {error && <div className="banner warn" role="alert">{error}</div>}
 
-            <div className="field">
-              <label htmlFor="np-name">Name</label>
-              <input id="np-name" value={form.name} onChange={set('name')}
-                     placeholder="e.g. Q4 Infrastructure" autoFocus required />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: '12px' }}>
+              <div className="field">
+                <label htmlFor="np-name">Name</label>
+                <input id="np-name" value={form.name} onChange={set('name')}
+                       placeholder="e.g. Q4 Infrastructure" autoFocus required />
+              </div>
+
+              <div className="field">
+                <label htmlFor="np-key">Key prefix</label>
+                <input
+                  id="np-key"
+                  value={form.keyPrefix}
+                  maxLength={10}
+                  onChange={(e) => setForm((f) => ({
+                    ...f,
+                    keyPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                  }))}
+                  placeholder={deriveKeyPrefix(form.name)}
+                />
+              </div>
             </div>
 
             <div className="field">

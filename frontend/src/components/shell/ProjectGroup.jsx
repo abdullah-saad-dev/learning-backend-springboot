@@ -1,43 +1,64 @@
+import { useState } from 'react';
 import { roleClass, isSolo } from '../../lib/roles.js';
+import { ProjectCubeIcon, ChevronDownIcon, PlusIcon } from '../Icon.jsx';
 
-/**
- * One role group in the rail — "You lead" or "You are in".
- *
- * Each row puts a notch on the spine that runs down the whole rail. The notch
- * is the role; the count is open work; "solo" replaces the count because in a
- * one-person project the number says less than the fact.
- */
-export default function ProjectGroup({ label, projects, view, openCountFor, onView }) {
+export default function ProjectGroup({ label, projects, view, openCountFor, onView, onNewProject }) {
+  const [open, setOpen] = useState(true);
+
+  if (projects.length === 0) return null;
+
   return (
-    <div className="group">
-      <div className="group-head">
-        <span className="mono">{label}</span>
-        <span className="mono">{projects.length}</span>
-      </div>
+    <div className="rail-group">
+      <div className="rail-group-head">
+        <button
+          type="button"
+          className="rail-group-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span>{label}</span>
+          <span className={`rail-caret${open ? '' : ' closed'}`}>
+            <ChevronDownIcon size={10} />
+          </span>
+        </button>
 
-      <div className="plist">
-        {projects.map((p) => (
+        {onNewProject && (
           <button
-            key={p.id}
-            className="prow"
-            aria-current={view.type === 'project' && view.id === p.id ? 'true' : 'false'}
-            onClick={() => onView({ type: 'project', id: p.id })}
+            type="button"
+            className="rail-group-add"
+            title="Create project"
+            aria-label="Create project"
+            onClick={onNewProject}
           >
-            <span className={`notch ${roleClass(p)}`} />
-            <span className="pname">{p.name}</span>
-            <span className="pmeta">
-              {isSolo(p) ? <span className="solo-tag">solo</span> : openCountFor(p) || ''}
-            </span>
+            <PlusIcon size={12} />
           </button>
-        ))}
-
-        {projects.length === 0 && (
-          <p className="mono"
-             style={{ padding: '4px 16px 8px', textTransform: 'none', letterSpacing: 0 }}>
-            Nothing here yet.
-          </p>
         )}
       </div>
+
+      {open && (
+        <div className="rail-group-list">
+          {projects.map((p) => {
+            const active = view.type === 'project' && view.id === p.id;
+            const rCls = roleClass(p);
+            const count = openCountFor(p);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="rail-item"
+                aria-current={active ? 'true' : 'false'}
+                onClick={() => onView({ type: 'project', id: p.id })}
+              >
+                <ProjectCubeIcon size={14} className={`cube-role ${rCls}`} />
+                <span className="rail-item-label">{p.name}</span>
+                <span className="rail-count">
+                  {isSolo(p) ? 'solo' : (count > 0 ? count : '')}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

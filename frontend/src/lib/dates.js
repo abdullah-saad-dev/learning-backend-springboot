@@ -42,4 +42,9 @@ export function dueLabel(iso) {
   return fmtDate(iso);
 }
 
-export const isOverdue = (task) => !task.done && daysFrom(task.dueDate) !== null && daysFrom(task.dueDate) < 0;
+export const isOverdue = (task) =>
+  !task.done
+  && task.status !== 'DONE'
+  && task.status !== 'CANCELLED'
+  && daysFrom(task.dueDate) !== null
+  && daysFrom(task.dueDate) < 0;

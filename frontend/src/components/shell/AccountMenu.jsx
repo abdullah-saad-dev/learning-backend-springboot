@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { initials } from '../../lib/roles.js';
+import { ChevronDownIcon } from '../Icon.jsx';
 
 /**
- * The signed-in user, profile details & photo launcher, and the two ways out:
- * this device, or all of them.
+ * Compact workspace & account switcher anchored at the top of the rail.
  */
 export default function AccountMenu({ me, onOpenProfile, onLogout }) {
   const [open, setOpen] = useState(false);
@@ -24,43 +24,48 @@ export default function AccountMenu({ me, onOpenProfile, onLogout }) {
   const pick = (fn) => () => { setOpen(false); fn(); };
 
   return (
-    <div className="rail-foot" ref={ref}>
-      {open && (
-        <div className="menu" role="menu">
-          {onOpenProfile && (
-            <>
-              <button role="menuitem" onClick={pick(onOpenProfile)}>
-                View profile &amp; photo
-              </button>
-              <hr />
-            </>
-          )}
-          <button role="menuitem" className="danger" onClick={pick(() => onLogout('this'))}>
-            Log out of this device
-          </button>
-          <button role="menuitem" className="danger" onClick={pick(() => onLogout('all'))}>
-            Log out of all devices
-          </button>
-        </div>
-      )}
-
-      <button className="me" onClick={() => setOpen((v) => !v)}
-              aria-haspopup="menu" aria-expanded={open}>
-        <span className="avatar">
+    <div className="acct-wrap" ref={ref}>
+      <button
+        type="button"
+        className="acct-btn"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <span className="acct-avatar">
           {me.avatarUrl ? (
             <img src={me.avatarUrl} alt={me.username} />
           ) : (
             initials(me.username)
           )}
         </span>
-        <span className="me-id">
-          <b>{me.username}</b>
-          <span>{me.bio || me.email}</span>
-        </span>
-        <span className="mono" style={{ marginLeft: 'auto', fontSize: '9.5px', color: 'var(--gold)' }}>
-          Profile
-        </span>
+        <span className="acct-name">{me.username}</span>
+        <ChevronDownIcon size={11} />
       </button>
+
+      {open && (
+        <div className="acct-menu" role="menu">
+          <div className="acct-menu-id">
+            <b>{me.username}</b>
+            <span>{me.email}</span>
+          </div>
+          <hr />
+          {onOpenProfile && (
+            <>
+              <button type="button" role="menuitem" onClick={pick(onOpenProfile)}>
+                Profile &amp; photo
+              </button>
+              <hr />
+            </>
+          )}
+          <button type="button" role="menuitem" className="danger" onClick={pick(() => onLogout('this'))}>
+            Log out of this device
+          </button>
+          <button type="button" role="menuitem" className="danger" onClick={pick(() => onLogout('all'))}>
+            Log out of all devices
+          </button>
+        </div>
+      )}
     </div>
   );
 }

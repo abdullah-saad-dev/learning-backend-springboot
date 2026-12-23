@@ -1,9 +1,26 @@
 import { useState, useEffect, useMemo } from 'react';
 import TaskRow from './TaskRow.jsx';
+import {
+  ChevronIcon,
+  PlusIcon,
+  StatusIcon,
+  PriorityIcon,
+  ProjectCubeIcon
+} from '../Icon.jsx';
+import { isLead, roleClass } from '../../lib/roles.js';
+import { TASK_PRIORITIES } from '../../lib/tasks.js';
 
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 25;
 
-/** An empty screen is an invitation to act, so it always says what would fill it. */
+const STATUS_GROUP_ORDER = [
+  { key: 'IN_PROGRESS', label: 'In Progress' },
+  { key: 'IN_REVIEW', label: 'In Review' },
+  { key: 'TODO', label: 'Todo' },
+  { key: 'BACKLOG', label: 'Backlog' },
+  { key: 'DONE', label: 'Done' },
+  { key: 'CANCELLED', label: 'Cancelled' }
+];
+
 function EmptyState({ title, body, hasProjects, onNewTask, onNewProject }) {
   return (
     <div className="empty">
@@ -12,14 +29,16 @@ function EmptyState({ title, body, hasProjects, onNewTask, onNewProject }) {
       <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' }}>
         {hasProjects ? (
           onNewTask && (
-            <button type="button" className="btn btn-cta" onClick={onNewTask}>
-              + Add a task
+            <button type="button" className="btn-ghost-clean bordered" onClick={() => onNewTask('TODO')}>
+              <PlusIcon size={13} />
+              <span>New task</span>
             </button>
           )
         ) : (
           onNewProject && (
-            <button type="button" className="btn btn-cta" onClick={onNewProject}>
-              + Create your first project
+            <button type="button" className="btn-ghost-clean bordered" onClick={onNewProject}>
+              <PlusIcon size={13} />
+              <span>New project</span>
             </button>
           )
         )}
@@ -31,26 +50,113 @@ function EmptyState({ title, body, hasProjects, onNewTask, onNewProject }) {
 export default function TaskList({
   tasks,
   projects,
+  membersByProject = {},
+  me,
+  groupBy = 'status',
+  showProject = true,
   selected,
   onSelect,
-  onToggle,
+  onQuickStatus,
+  onQuickPriority,
   onNewTask,
   onNewProject,
   emptyFor
 }) {
   const [page, setPage] = useState(0);
+  const [collapsed, setCollapsed] = useState(() => new Set());
 
   const projectsById = useMemo(
     () => Object.fromEntries(projects.map((p) => [p.id, p])),
     [projects]
   );
 
+  const memberLookup = useMemo(() => {
+    const map = {};
+    for (const [projId, list] of Object.entries(membersByProject)) {
+      map[projId] = Object.fromEntries((list || []).map((m) => [m.id, m]));
+    }
+    return map;
+  }, [membersByProject]);
+
+  const canEditTask = (task) => {
+    const proj = projectsById[task.projectId];
+    return isLead(proj?.role) || task.assigneeId === me?.id || me?.role === 'ADMIN';
+  };
+
+  const toggleGroup = (key) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const groups = useMemo(() => {
+    if (groupBy === 'none') return [];
+    const buckets = new Map();
+
+    if (groupBy === 'status') {
+      for (const s of STATUS_GROUP_ORDER) buckets.set(s.key, []);
+      for (const t of tasks) {
+        const key = t.status || (t.done ? 'DONE' : 'TODO');
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(t);
+      }
+      return STATUS_GROUP_ORDER
+        .map((s) => ({
+          key: s.key,
+          label: s.label,
+          kind: 'status',
+          items: buckets.get(s.key) || []
+        }))
+        .filter((g) => g.items.length > 0);
+    }
+
+    if (groupBy === 'priority') {
+      for (const p of TASK_PRIORITIES) buckets.set(p.value, []);
+      for (const t of tasks) {
+        const key = t.priority || 'NONE';
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(t);
+      }
+      return TASK_PRIORITIES
+        .map((p) => ({
+          key: p.value,
+          label: p.label,
+          kind: 'priority',
+          priority: p.value,
+          items: buckets.get(p.value) || []
+        }))
+        .filter((g) => g.items.length > 0);
+    }
+
+    if (groupBy === 'project') {
+      for (const t of tasks) {
+        const key = t.projectId || 'none';
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(t);
+      }
+      return Array.from(buckets.entries()).map(([projId, items]) => {
+        const proj = projectsById[projId];
+        return {
+          key: projId,
+          label: proj ? proj.name : 'No project',
+          kind: 'project',
+          prefix: proj?.keyPrefix,
+          roleCls: proj ? roleClass(proj) : '',
+          items
+        };
+      });
+    }
+
+    return [];
+  }, [tasks, groupBy, projectsById]);
+
   const totalPages = Math.max(1, Math.ceil(tasks.length / PAGE_SIZE));
 
   useEffect(() => {
-    if (page >= totalPages) {
-      setPage(Math.max(0, totalPages - 1));
-    }
+    if (page >= totalPages) setPage(Math.max(0, totalPages - 1));
   }, [page, totalPages]);
 
   const pagedTasks = useMemo(() => {
@@ -58,9 +164,9 @@ export default function TaskList({
     return tasks.slice(start, start + PAGE_SIZE);
   }, [tasks, page]);
 
-  return (
-    <div className="list">
-      {tasks.length === 0 ? (
+  if (tasks.length === 0) {
+    return (
+      <div className="list">
         <EmptyState
           title={emptyFor.title}
           body={emptyFor.body}
@@ -68,58 +174,102 @@ export default function TaskList({
           onNewTask={onNewTask}
           onNewProject={onNewProject}
         />
-      ) : (
-        <>
-          {pagedTasks.map((task, i) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              index={page * PAGE_SIZE + i}
-              project={projectsById[task.projectId]}
-              selected={!!selected && selected.id === task.id}
-              onSelect={onSelect}
-              onToggle={onToggle}
-            />
-          ))}
-          {totalPages > 1 && (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '12px 24px',
-              borderTop: '1px solid var(--line)',
-              fontSize: '12px',
-              color: 'var(--txt-mute)'
-            }}>
-              <span className="mono">
-                Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, tasks.length)} of {tasks.length}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      </div>
+    );
+  }
+
+  const renderRow = (task) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      project={projectsById[task.projectId]}
+      showProject={showProject && groupBy !== 'project'}
+      assignee={task.assigneeId ? memberLookup[task.projectId]?.[task.assigneeId] : null}
+      canEdit={canEditTask(task)}
+      selected={!!selected && selected.id === task.id}
+      onSelect={onSelect}
+      onQuickStatus={onQuickStatus}
+      onQuickPriority={onQuickPriority}
+    />
+  );
+
+  if (groupBy !== 'none') {
+    return (
+      <div className="list flat-list">
+        {groups.map((group) => {
+          const isCollapsed = collapsed.has(group.key);
+          return (
+            <section key={group.key} className="group-band">
+              <div className="group-band-head">
                 <button
                   type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: '4px 10px', fontSize: '12px' }}
-                  disabled={page === 0}
-                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="group-band-toggle"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleGroup(group.key)}
                 >
-                  ← Prev
+                  <ChevronIcon rotated={!isCollapsed} size={10} />
+                  {group.kind === 'status' && <StatusIcon status={group.key} size={14} />}
+                  {group.kind === 'priority' && <PriorityIcon priority={group.priority} size={12} />}
+                  {group.kind === 'project' && (
+                    <ProjectCubeIcon size={13} className={`cube-role ${group.roleCls}`} />
+                  )}
+                  <span className="gb-label">{group.label}</span>
+                  <span className="gb-count">{group.items.length}</span>
                 </button>
-                <span className="mono">
-                  Page {page + 1} of {totalPages}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: '4px 10px', fontSize: '12px' }}
-                  disabled={page >= totalPages - 1}
-                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                >
-                  Next →
-                </button>
+
+                {group.kind === 'status' && onNewTask && (
+                  <button
+                    type="button"
+                    className="gb-add"
+                    title={`Add task to ${group.label}`}
+                    aria-label={`Add task to ${group.label}`}
+                    onClick={() => onNewTask(group.key)}
+                  >
+                    <PlusIcon size={13} />
+                  </button>
+                )}
               </div>
-            </div>
-          )}
-        </>
+
+              {!isCollapsed && (
+                <div className="group-band-rows">
+                  {group.items.map(renderRow)}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="list flat-list">
+      {pagedTasks.map(renderRow)}
+
+      {totalPages > 1 && (
+        <div className="pager">
+          <span className="mono">
+            {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, tasks.length)} of {tasks.length}
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn-ghost-clean bordered"
+              disabled={page === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-clean bordered"
+              disabled={page >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
