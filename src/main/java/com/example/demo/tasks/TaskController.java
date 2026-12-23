@@ -4,7 +4,10 @@ import com.example.demo.tasks.dtos.CreateTaskRequest;
 import com.example.demo.tasks.dtos.SetDoneRequest;
 import com.example.demo.tasks.dtos.TaskResponse;
 import com.example.demo.tasks.dtos.UpdateTaskRequest;
+import com.example.demo.tasks.dtos.UpdateTaskStatusRequest;
 import com.example.demo.tasks.entity.Task;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 import com.example.demo.tasks.service.TaskService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -32,8 +35,11 @@ public class TaskController {
     public Page<TaskResponse> findAll(
             @RequestParam(name = "title", required = false) String title,
             @RequestParam(name = "done", required = false) Boolean done,
+            @RequestParam(name = "projectId", required = false) UUID projectId,
+            @RequestParam(name = "status", required = false) TaskStatus status,
+            @RequestParam(name = "priority", required = false) TaskPriority priority,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        return service.search(title, done, pageable).map(TaskResponse::of);
+        return service.search(title, done, projectId, status, priority, pageable).map(TaskResponse::of);
     }
     @GetMapping("/{id}")
     public TaskResponse findById(@PathVariable("id") UUID id) {
@@ -43,7 +49,7 @@ public class TaskController {
     @PostMapping
     public ResponseEntity<TaskResponse> create(@Valid @RequestBody CreateTaskRequest r) {
         TaskResponse task = TaskResponse.of(service.create(r.projectId(), r.title(), r.details(), r.done(),
-                r.dueDate(), r.assigneeId()));
+                r.dueDate(), r.assigneeId(), r.status(), r.priority()));
         return ResponseEntity.created(createUri(task.id())).body(task);
     }
 
@@ -60,6 +66,13 @@ public class TaskController {
         Task patchedTask = service.setDone(id, r.done(), r.version());
         TaskResponse taskResponse = TaskResponse.of(patchedTask);
         return ResponseEntity.ok(taskResponse);
+    }
+
+    @PatchMapping("/{id}/status")
+    public ResponseEntity<TaskResponse> updateStatus(@PathVariable("id") UUID id,
+                                                     @Valid @RequestBody UpdateTaskStatusRequest r) {
+        Task patchedTask = service.updateStatus(id, r);
+        return ResponseEntity.ok(TaskResponse.of(patchedTask));
     }
 
     @DeleteMapping("/{id}")

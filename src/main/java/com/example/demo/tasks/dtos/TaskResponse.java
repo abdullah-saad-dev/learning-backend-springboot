@@ -2,6 +2,8 @@ package com.example.demo.tasks.dtos;
 
 import com.example.demo.auth.entity.User;
 import com.example.demo.tasks.entity.Task;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -19,15 +21,40 @@ import java.util.UUID;
  * "assigneeId" is the only part of the assignee published: the client already has the
  * project's member list (GET /api/projects/{id}/members) to resolve it to a name.
  */
-public record TaskResponse(UUID id, UUID projectId, String title, String details, LocalDate dueDate,
-                           UUID assigneeId, Instant createdAt, boolean done, long version) {
+public record TaskResponse(
+        UUID id,
+        UUID projectId,
+        String taskKey,
+        int taskNumber,
+        String title,
+        String details,
+        TaskStatus status,
+        TaskPriority priority,
+        LocalDate dueDate,
+        UUID assigneeId,
+        Instant createdAt,
+        boolean done,
+        long version
+) {
 
     public static TaskResponse of(Task task) {
         UUID projectId = task.getProject() != null ? task.getProject().getId() : null;
         User assignee = task.getAssignee();
-        return new TaskResponse(task.getId(), projectId, task.getTitle(), task.getDetails(),
-                task.getDueDate(), assignee != null ? assignee.getId() : null,
-                task.getCreatedAt(), task.isDone(), task.getVersion());
+        return new TaskResponse(
+                task.getId(),
+                projectId,
+                task.getTaskKey(),
+                task.getTaskNumber(),
+                task.getTitle(),
+                task.getDetails(),
+                task.getStatus(),
+                task.getPriority(),
+                task.getDueDate(),
+                assignee != null ? assignee.getId() : null,
+                task.getCreatedAt(),
+                task.isDone(),
+                task.getVersion()
+        );
     }
 
     public static List<TaskResponse> of(List<Task> tasks) {

@@ -53,4 +53,12 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
     @Modifying(clearAutomatically = true)
     @Query("DELETE FROM Project p WHERE p.id = :projectId AND p.version = :expectedVersion")
     int delete(@Param("projectId") UUID projectId, @Param("expectedVersion") long expectedVersion);
+
+    @Query(value = """
+        UPDATE projects
+           SET next_task_number = next_task_number + 1
+         WHERE id = :projectId
+     RETURNING next_task_number - 1
+    """, nativeQuery = true)
+    Integer allocateNextTaskNumber(@Param("projectId") UUID projectId);
 }

@@ -178,6 +178,48 @@ class ProjectApiTest {
                 .andExpect(jsonPath("$[*].action", hasItem("MEMBER_ADDED")));
     }
 
+    @Test
+    void createAutoDerivesAndAcceptsCustomKeyPrefixAndRejectsInvalidOnes() throws Exception {
+        mvc.perform(post("/api/projects").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Core Platform","description":"v1","priority":"HIGH","status":"IN_PROGRESS"}"""))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.keyPrefix").value("CP"));
+
+        mvc.perform(post("/api/projects").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Engineering","description":"v1","priority":"HIGH","status":"IN_PROGRESS",
+                                 "keyPrefix":"eng"}"""))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.keyPrefix").value("ENG"));
+
+        for (String badPrefix : new String[]{"1BAD", "A", "WAYTOOLONGPREFIX"}) {
+            mvc.perform(post("/api/projects").with(as(ALICE))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"name":"Bad","priority":"LOW","status":"PLANNED","keyPrefix":"%s"}"""
+                                    .formatted(badPrefix)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        }
+    }
+
+    @Test
+    void updateKeyPrefixSucceedsAndBumpsVersion() throws Exception {
+        String id = createProject(ALICE, "Prefix Change");
+
+        mvc.perform(put("/api/projects/{id}", id).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Prefix Change","priority":"MEDIUM","status":"IN_PROGRESS",
+                                 "keyPrefix":"NEWKEY","version":0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keyPrefix").value("NEWKEY"))
+                .andExpect(jsonPath("$.version").value(1));
+    }
+
     private String createProject(UUID owner, String name) throws Exception {
         MvcResult result = mvc.perform(post("/api/projects").with(as(owner))
                         .contentType(MediaType.APPLICATION_JSON)

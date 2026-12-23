@@ -2,6 +2,8 @@ package com.example.demo.tasks.entity;
 
 import com.example.demo.auth.entity.User;
 import com.example.demo.project.Project;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -53,6 +55,19 @@ public class Task {
     @Column(name = "done")
     private boolean done;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 24)
+    private TaskStatus status = TaskStatus.TODO;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "priority", nullable = false, length = 16)
+    private TaskPriority priority = TaskPriority.NONE;
+
+    @Column(name = "task_number", nullable = false)
+    private int taskNumber;
+
     // Optional deadline; null means "no due date", not "due today".
     @Column(name = "due_date")
     private LocalDate dueDate;
@@ -65,4 +80,11 @@ public class Task {
     @JoinColumn(name = "assignee_id")
     @ToString.Exclude
     private User assignee;
+
+    public String getTaskKey() {
+        if (taskNumber <= 0 || project == null || project.getKeyPrefix() == null) {
+            return null;
+        }
+        return project.getKeyPrefix() + "-" + taskNumber;
+    }
 }

@@ -15,7 +15,17 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -485,6 +495,160 @@ class TaskApiTest {
     void deleteOfAMissingTaskIs404() throws Exception {
         mvc.perform(delete("/api/tasks/{id}", UUID.randomUUID()).with(as(ALICE)).param("version", "0"))
                 .andExpect(status().isNotFound());
+    }
+
+    // ---------- workflow status, priority, and task keys ----------
+
+    @Test
+    void createWithStatusAndPriorityAssignsIndependentSequentialTaskKeys() throws Exception {
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"first","status":"IN_PROGRESS","priority":"HIGH"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.priority").value("HIGH"))
+                .andExpect(jsonPath("$.done").value(false))
+                .andExpect(jsonPath("$.taskNumber").value(1))
+                .andExpect(jsonPath("$.taskKey").value("PRJ-1"));
+
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"second","status":"DONE","priority":"URGENT"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("DONE"))
+                .andExpect(jsonPath("$.priority").value("URGENT"))
+                .andExpect(jsonPath("$.done").value(true))
+                .andExpect(jsonPath("$.taskNumber").value(2))
+                .andExpect(jsonPath("$.taskKey").value("PRJ-2"));
+
+        // Bob's project has its own independent counter starting at 1.
+        mvc.perform(post("/api/tasks").with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"bob first","status":"BACKLOG"}"""
+                                .formatted(BOB_PROJECT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("BACKLOG"))
+                .andExpect(jsonPath("$.priority").value("NONE"))
+                .andExpect(jsonPath("$.taskNumber").value(1))
+                .andExpect(jsonPath("$.taskKey").value("PRJ-1"));
+    }
+
+    @Test
+    void listFiltersByStatusPriorityAndProjectId() throws Exception {
+        mvc.perform(post("/api/tasks").with(as(ALICE)).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"t1","status":"IN_PROGRESS","priority":"URGENT"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/tasks").with(as(ALICE)).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"t2","status":"BACKLOG","priority":"LOW"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/tasks").with(as(ALICE)).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"t3","status":"IN_PROGRESS","priority":"LOW"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated());
+
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("status", "IN_PROGRESS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2));
+
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("priority", "URGENT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("t1"));
+
+        mvc.perform(get("/api/tasks").with(as(ALICE))
+                        .param("projectId", ALICE_PROJECT.toString())
+                        .param("status", "IN_PROGRESS")
+                        .param("priority", "LOW"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("t3"));
+    }
+
+    @Test
+    void patchStatusUpdatesStatusPriorityDoneAndEnforcesAuthAndOptimisticLock() throws Exception {
+        String id = create(ALICE, "workflow", false);
+
+        mvc.perform(patch("/api/tasks/{id}/status", id).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version":0,"status":"DONE","priority":"HIGH"}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DONE"))
+                .andExpect(jsonPath("$.priority").value("HIGH"))
+                .andExpect(jsonPath("$.done").value(true))
+                .andExpect(jsonPath("$.version").value(1));
+
+        // Stale version -> 409 Conflict
+        mvc.perform(patch("/api/tasks/{id}/status", id).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version":0,"status":"TODO"}"""))
+                .andExpect(status().isConflict());
+
+        // Non-member -> 404 Not Found
+        mvc.perform(patch("/api/tasks/{id}/status", id).with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version":1,"status":"CANCELLED"}"""))
+                .andExpect(status().isNotFound());
+
+        // Add Bob as a non-assignee MEMBER -> 403 Forbidden
+        jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MEMBER')",
+                ALICE_PROJECT, BOB);
+        mvc.perform(patch("/api/tasks/{id}/status", id).with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version":1,"status":"IN_REVIEW"}"""))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void concurrentCreatesAllocateDistinctSequentialTaskNumbers() throws Exception {
+        int threads = 8;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Integer> numbers = Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                final int idx = i;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    MvcResult res = mvc.perform(post("/api/tasks").with(as(ALICE))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("""
+                                            {"projectId":"%s","title":"concurrent-%d","status":"TODO"}"""
+                                            .formatted(ALICE_PROJECT, idx)))
+                            .andExpect(status().isCreated())
+                            .andReturn();
+                    int taskNumber = JsonPath.read(res.getResponse().getContentAsString(), "$.taskNumber");
+                    numbers.add(taskNumber);
+                    return null;
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        Set<Integer> expected = Set.of(1, 2, 3, 4, 5, 6, 7, 8);
+        assertEquals(expected, new HashSet<>(numbers));
     }
 
     // ---------- helpers ----------

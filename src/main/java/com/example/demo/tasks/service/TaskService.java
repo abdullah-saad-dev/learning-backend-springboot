@@ -8,7 +8,10 @@ import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
 import com.example.demo.tasks.dtos.UpdateTaskRequest;
+import com.example.demo.tasks.dtos.UpdateTaskStatusRequest;
 import com.example.demo.tasks.entity.Task;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 import com.example.demo.tasks.exceptions.InvalidAssigneeException;
 import com.example.demo.tasks.exceptions.TaskConflictException;
 import com.example.demo.tasks.exceptions.TaskNotFoundException;
@@ -63,16 +66,34 @@ public class TaskService {
     @Transactional
     public Task create(UUID projectId, String title, String details, boolean done,
                        LocalDate dueDate, UUID assigneeId) {
+        return create(projectId, title, details, done, dueDate, assigneeId, null, null);
+    }
+
+    @Transactional
+    public Task create(UUID projectId, String title, String details, Boolean done,
+                       LocalDate dueDate, UUID assigneeId, TaskStatus status, TaskPriority priority) {
         UUID userId = securityContext.getCurrentUserId();
         Project project = projectRepository.findByIdAndUserId(projectId, userId)
                 .orElseThrow(() -> new ProjectNotFoundException("no project with id " + projectId));
+
+        TaskStatus resolvedStatus = status != null
+                ? status
+                : (Boolean.TRUE.equals(done) ? TaskStatus.DONE : TaskStatus.TODO);
+        TaskPriority resolvedPriority = priority != null ? priority : TaskPriority.NONE;
+        Integer taskNumber = projectRepository.allocateNextTaskNumber(projectId);
+        if (taskNumber == null) {
+            throw new ProjectNotFoundException("no project with id " + projectId);
+        }
 
         Task saved = taskRepository.saveAndFlush(Task.builder()
                 .project(project)
                 .title(title)
                 .details(details)
                 .createdAt(clock.instant())
-                .done(done)
+                .status(resolvedStatus)
+                .priority(resolvedPriority)
+                .done(resolvedStatus.isDone())
+                .taskNumber(taskNumber)
                 .dueDate(dueDate)
                 .assignee(resolveAssignee(projectId, assigneeId))
                 .build());
@@ -93,9 +114,14 @@ public class TaskService {
             throw new TaskConflictException(id, r.version(), task.getVersion());
         }
         UUID previousAssigneeId = task.getAssignee() != null ? task.getAssignee().getId() : null;
+        TaskStatus resolvedStatus = resolveUpdatedStatus(task.getStatus(), r.status(), r.done());
         task.setTitle(r.title());
         task.setDetails(r.details());
-        task.setDone(r.done());
+        task.setStatus(resolvedStatus);
+        task.setDone(resolvedStatus.isDone());
+        if (r.priority() != null) {
+            task.setPriority(r.priority());
+        }
         task.setDueDate(r.dueDate());
         task.setAssignee(resolveAssignee(task.getProject().getId(), r.assigneeId()));
         Task saved = taskRepository.saveAndFlush(task);
@@ -106,6 +132,42 @@ public class TaskService {
         eventPublisher.publishEvent(new AuditEvent(
                 "TASK_UPDATED", "TASK", saved.getId(), securityContext.getCurrentUserId(), changes));
         return saved;
+    }
+
+    /**
+     * Updates a task's workflow status (and optional priority) at the expected optimistic-lock
+     * version, keeping {@code done} synchronized with {@code status == DONE}.
+     */
+    @Transactional
+    @PreAuthorize("hasRole('ADMIN') or @taskSecurity.canModify(#id)")
+    public Task updateStatus(UUID id, UpdateTaskStatusRequest r) {
+        Task task = read(id);
+        if (r.version() == null || !Objects.equals(task.getVersion(), r.version())) {
+            throw new TaskConflictException(id, r.version(), task.getVersion());
+        }
+        task.setStatus(r.status());
+        task.setDone(r.status().isDone());
+        if (r.priority() != null) {
+            task.setPriority(r.priority());
+        }
+        Task saved = taskRepository.saveAndFlush(task);
+        eventPublisher.publishEvent(new AuditEvent(
+                "TASK_STATUS_CHANGED", "TASK", saved.getId(), securityContext.getCurrentUserId(), taskChanges(saved)));
+        return saved;
+    }
+
+    private static TaskStatus resolveUpdatedStatus(TaskStatus currentStatus, TaskStatus requestedStatus,
+                                                   Boolean requestedDone) {
+        if (requestedStatus != null) {
+            return requestedStatus;
+        }
+        if (Boolean.TRUE.equals(requestedDone)) {
+            return TaskStatus.DONE;
+        }
+        if (currentStatus == null || currentStatus == TaskStatus.DONE) {
+            return TaskStatus.TODO;
+        }
+        return currentStatus;
     }
 
     /**
@@ -134,7 +196,9 @@ public class TaskService {
         if (!Objects.equals(task.getVersion(), expectedVersion)) {
             throw new TaskConflictException(id, expectedVersion, task.getVersion());
         }
-        task.setDone(done);
+        TaskStatus nextStatus = resolveUpdatedStatus(task.getStatus(), null, done);
+        task.setStatus(nextStatus);
+        task.setDone(nextStatus.isDone());
         Task saved = taskRepository.saveAndFlush(task);
         eventPublisher.publishEvent(new AuditEvent(
                 "TASK_STATUS_CHANGED", "TASK", saved.getId(), securityContext.getCurrentUserId(), taskChanges(saved)));
@@ -173,6 +237,16 @@ public class TaskService {
         }
         changes.put("title", task.getTitle());
         changes.put("done", task.isDone());
+        if (task.getStatus() != null) {
+            changes.put("status", task.getStatus().name());
+        }
+        if (task.getPriority() != null) {
+            changes.put("priority", task.getPriority().name());
+        }
+        String taskKey = task.getTaskKey();
+        if (taskKey != null) {
+            changes.put("taskKey", taskKey);
+        }
         if (task.getDueDate() != null) {
             changes.put("dueDate", task.getDueDate().toString());
         }
@@ -204,7 +278,16 @@ public class TaskService {
      */
     @Transactional(readOnly = true)
     public Page<Task> search(String title, Boolean done, Pageable pageable) {
+        return search(title, done, null, null, null, pageable);
+    }
+
+    /**
+     * Searches a single page of tasks visible to the current user matching optional filters.
+     */
+    @Transactional(readOnly = true)
+    public Page<Task> search(String title, Boolean done, UUID projectId,
+                             TaskStatus status, TaskPriority priority, Pageable pageable) {
         UUID userId = securityContext.getCurrentUserId();
-        return taskRepository.search(userId, title, done, pageable);
+        return taskRepository.search(userId, title, done, projectId, status, priority, pageable);
     }
 }

@@ -64,7 +64,8 @@ public class ProjectController {
                                                   @Valid @RequestBody UpdateProjectRequest r) {
         UUID currentUserId = securityContext.getCurrentUserId();
         UpdateProjectRequest normalized = new UpdateProjectRequest(
-                id, r.name(), r.description(), r.priority(), r.status(), r.startDate(), r.dueDate(), r.version());
+                id, r.name(), r.description(), r.priority(), r.status(), r.startDate(), r.dueDate(), r.version(),
+                r.keyPrefix());
         ProjectResponse response = ProjectResponse.of(projectService.update(normalized), currentUserId);
         return ResponseEntity.ok().body(response);
     }

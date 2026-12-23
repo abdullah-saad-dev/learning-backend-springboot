@@ -1,6 +1,8 @@
 package com.example.demo.tasks.repository;
 
 import com.example.demo.tasks.entity.Task;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -20,25 +22,43 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
     // hibernate infers the type directly from the column but not from functions output
     @Query(
             value = """
-            select t from Task as t join t.project.membersWithRole as pu
+            select t from Task as t
+                join fetch t.project as p
+                join p.membersWithRole as pu
                 where key(pu).id = :userId
                 and (cast(:title as String) is null or upper(t.title) = upper(cast(:title as String)))
                 and (:done is null or t.done = :done)
+                and (:projectId is null or p.id = :projectId)
+                and (:status is null or t.status = :status)
+                and (:priority is null or t.priority = :priority)
             """,
             countQuery = """
-            select count(t) from Task as t join t.project.membersWithRole as pu
+            select count(t) from Task as t
+                join t.project as p
+                join p.membersWithRole as pu
                 where key(pu).id = :userId
                 and (cast(:title as String) is null or upper(t.title) = upper(cast(:title as String)))
                 and (:done is null or t.done = :done)
+                and (:projectId is null or p.id = :projectId)
+                and (:status is null or t.status = :status)
+                and (:priority is null or t.priority = :priority)
             """
     )
     Page<Task> search(@Param("userId") UUID userId,
                       @Param("title") String title,
                       @Param("done") Boolean done,
+                      @Param("projectId") UUID projectId,
+                      @Param("status") TaskStatus status,
+                      @Param("priority") TaskPriority priority,
                       Pageable pageable);
 
+    default Page<Task> search(UUID userId, String title, Boolean done, Pageable pageable) {
+        return search(userId, title, done, null, null, null, pageable);
+    }
+
     default List<Task> search(UUID userId, String title, Boolean done) {
-        return search(userId, title, done, Pageable.unpaged(Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
+        return search(userId, title, done, null, null, null,
+                Pageable.unpaged(Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
     }
 
     // Backed by idx_tasks_assignee_id (V12).
@@ -65,11 +85,11 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
     boolean isUserAssignedToTask(@Param("taskId") UUID taskId, @Param("userId") UUID userId);
 
     @Query("""
-    SELECT t FROM Task t 
-    JOIN t.project p
-    JOIN p.membersWithRole m       
-    WHERE t.id = :taskId   
-        AND KEY(m).id = :userId 
+    SELECT t FROM Task t
+    JOIN FETCH t.project p
+    JOIN p.membersWithRole m
+    WHERE t.id = :taskId
+        AND KEY(m).id = :userId
     """)
     Optional<Task> findByIdAndUserId(@Param("taskId") UUID taskId, @Param("userId") UUID userId);
 

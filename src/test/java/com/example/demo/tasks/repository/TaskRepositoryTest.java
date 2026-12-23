@@ -3,6 +3,8 @@ package com.example.demo.tasks.repository;
 import com.example.demo.PostgresTestContainer;
 import com.example.demo.project.Project;
 import com.example.demo.tasks.entity.Task;
+import com.example.demo.tasks.enums.TaskPriority;
+import com.example.demo.tasks.enums.TaskStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -280,6 +282,40 @@ class TaskRepositoryTest {
 
         assertEquals(List.of("oldest"), titles(secondPage.getContent()));
         assertEquals(3L, secondPage.getTotalElements());
+    }
+
+    @Test
+    void searchFiltersByProjectStatusAndPriority() {
+        Instant now = Instant.now();
+        tx.execute(s -> repository.save(Task.builder()
+                .title("urgent-progress")
+                .details("d")
+                .status(TaskStatus.IN_PROGRESS)
+                .priority(TaskPriority.URGENT)
+                .done(false)
+                .project(Project.builder().id(ALICE_PROJECT).build())
+                .createdAt(now)
+                .build()));
+        tx.execute(s -> repository.save(Task.builder()
+                .title("low-backlog")
+                .details("d")
+                .status(TaskStatus.BACKLOG)
+                .priority(TaskPriority.LOW)
+                .done(false)
+                .project(Project.builder().id(ALICE_PROJECT).build())
+                .createdAt(now.minusSeconds(10))
+                .build()));
+
+        Page<Task> byStatus = tx.execute(s -> repository.search(
+                ALICE, null, null, ALICE_PROJECT, TaskStatus.IN_PROGRESS, null, PageRequest.of(0, 10)));
+        Page<Task> byPriority = tx.execute(s -> repository.search(
+                ALICE, null, null, ALICE_PROJECT, null, TaskPriority.LOW, PageRequest.of(0, 10)));
+        Page<Task> otherProject = tx.execute(s -> repository.search(
+                ALICE, null, null, BOB_PROJECT, null, null, PageRequest.of(0, 10)));
+
+        assertEquals(List.of("urgent-progress"), titles(byStatus.getContent()));
+        assertEquals(List.of("low-backlog"), titles(byPriority.getContent()));
+        assertEquals(0L, otherProject.getTotalElements());
     }
 
     // ---------- helpers ----------

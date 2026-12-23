@@ -17,6 +17,12 @@ public record CreateProjectRequest(
         @NotNull ProjectStatus status,
         LocalDate startDate,
         LocalDate dueDate,
-        Map<UUID, ProjectRole> members
+        Map<UUID, ProjectRole> members,
+        String keyPrefix
 ) {
+    public CreateProjectRequest(String name, String description, ProjectPriority priority,
+                                ProjectStatus status, LocalDate startDate, LocalDate dueDate,
+                                Map<UUID, ProjectRole> members) {
+        this(name, description, priority, status, startDate, dueDate, members, null);
+    }
 }

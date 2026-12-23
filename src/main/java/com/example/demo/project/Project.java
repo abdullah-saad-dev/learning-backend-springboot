@@ -44,6 +44,16 @@ public class Project {
     private ProjectPriority priority;
 
     @Builder.Default
+    @Column(name = "key_prefix", nullable = false, length = 10)
+    private String keyPrefix = "PRJ";
+
+    // Managed exclusively by ProjectRepository.allocateNextTaskNumber via atomic SQL UPDATE.
+    // Marked non-insertable and non-updatable so Hibernate dirty-checking never overwrites
+    // concurrent increments during project edits.
+    @Column(name = "next_task_number", nullable = false, insertable = false, updatable = false)
+    private int nextTaskNumber;
+
+    @Builder.Default
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(
             name = "projects_users",

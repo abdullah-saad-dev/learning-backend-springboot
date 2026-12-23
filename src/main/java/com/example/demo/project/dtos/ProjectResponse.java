@@ -21,7 +21,8 @@ public record ProjectResponse(
         LocalDate startDate,
         LocalDate dueDate,
         ProjectRole role,
-        int memberCount
+        int memberCount,
+        String keyPrefix
 ) {
     public static ProjectResponse of(Project project, UUID currentUserId) {
         ProjectRole role = currentUserId != null ? project.getRoleForUser(currentUserId) : null;
@@ -36,7 +37,8 @@ public record ProjectResponse(
                 project.getStartDate(),
                 project.getDueDate(),
                 role,
-                project.getMemberCount()
+                project.getMemberCount(),
+                project.getKeyPrefix()
         );
     }
 

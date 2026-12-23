@@ -24,12 +24,15 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class ProjectService {
+    private static final Pattern KEY_PREFIX_PATTERN = Pattern.compile("^[A-Z][A-Z0-9]{1,9}$");
     private final ProjectRepository projectRepository;
     private final TaskRepository taskRepository;
     private final Clock clock;
@@ -123,6 +126,7 @@ public class ProjectService {
                 .startDate(startDate)
                 .priority(r.priority())
                 .status(r.status())
+                .keyPrefix(normalizeOrDeriveKeyPrefix(r.keyPrefix(), r.name()))
                 .membersWithRole(members)
                 .build();
         Project savedProject = projectRepository.save(project);
@@ -173,6 +177,9 @@ public class ProjectService {
         if (r.startDate() != null) project.setStartDate(r.startDate());
         if (r.priority() != null) project.setPriority(r.priority());
         if (r.status() != null) project.setStatus(r.status());
+        if (r.keyPrefix() != null && !r.keyPrefix().isBlank()) {
+            project.setKeyPrefix(normalizeOrDeriveKeyPrefix(r.keyPrefix(), project.getName()));
+        }
         if (project.getDueDate() != null && project.getStartDate() != null
                 && project.getDueDate().isBefore(project.getStartDate())) {
             throw new IllegalArgumentException("Due date cannot be earlier than start date");
@@ -305,6 +312,9 @@ public class ProjectService {
     private Map<String, Object> projectChanges(Project project) {
         Map<String, Object> changes = new LinkedHashMap<>();
         changes.put("name", project.getName());
+        if (project.getKeyPrefix() != null) {
+            changes.put("keyPrefix", project.getKeyPrefix());
+        }
         if (project.getStatus() != null) {
             changes.put("status", project.getStatus().name());
         }
@@ -319,5 +329,44 @@ public class ProjectService {
             changes.put("managerIds", managerIds);
         }
         return changes;
+    }
+
+    /**
+     * Normalizes and validates an explicitly supplied project key prefix, or derives a clean
+     * 2–4 character uppercase prefix from the project name when omitted.
+     */
+    static String normalizeOrDeriveKeyPrefix(String requested, String projectName) {
+        if (requested != null && !requested.isBlank()) {
+            String normalized = requested.trim().toUpperCase(Locale.ROOT);
+            if (!KEY_PREFIX_PATTERN.matcher(normalized).matches()) {
+                throw new IllegalArgumentException(
+                        "Project key prefix must be 2-10 uppercase letters or digits starting with a letter");
+            }
+            return normalized;
+        }
+        if (projectName == null || projectName.isBlank()) {
+            return "PRJ";
+        }
+        String[] words = projectName.trim().split("[^A-Za-z0-9]+");
+        if (words.length >= 2) {
+            StringBuilder initials = new StringBuilder();
+            for (String word : words) {
+                if (!word.isEmpty() && initials.length() < 4) {
+                    initials.append(Character.toUpperCase(word.charAt(0)));
+                }
+            }
+            String candidate = initials.toString();
+            if (KEY_PREFIX_PATTERN.matcher(candidate).matches()) {
+                return candidate;
+            }
+        }
+        String cleaned = projectName.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
+        if (cleaned.length() > 4) {
+            cleaned = cleaned.substring(0, 4);
+        }
+        if (KEY_PREFIX_PATTERN.matcher(cleaned).matches()) {
+            return cleaned;
+        }
+        return "PRJ";
     }
 }
