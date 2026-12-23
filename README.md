@@ -64,7 +64,7 @@ Compose starts three containers:
 
 | Service | URL | Notes |
 |---|---|---|
-| Web UI (Managable) | <http://localhost:5173> | Demo logins: `alice@demo.local` / `bob@demo.local` (password: `password123`) |
+| Web UI (Managable) | <http://localhost:5173> | Demo logins: `abdullahsaad@gmail.com` / `alice@example.com` (password: `Password123!`) |
 | REST API | <http://localhost:8080/api/projects> | Bearer JWT required |
 | Swagger UI | <http://localhost:8080/docs> | Interactive OpenAPI explorer |
 | Health | <http://localhost:8080/actuator/health> | Public health probe |
