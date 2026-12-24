@@ -34,6 +34,8 @@ public class AuthController {
     private final AuthService authService;
     @Value("${app.refreshToken.ttl}")
     private Duration refreshTokenTtl;
+    @Value("${app.refreshToken.cookie-secure:true}")
+    private boolean secureCookie;
 
     public AuthController(AuthService authService) {
         this.authService = authService;
@@ -122,7 +124,7 @@ public class AuthController {
     private ResponseCookie refreshCookie(String value, String path, long maxAgeSeconds) {
         return ResponseCookie.from(REFRESH_COOKIE, value)
                 .httpOnly(true)
-                .secure(true)
+                .secure(secureCookie)
                 .path(path)
                 .maxAge(maxAgeSeconds)
                 .sameSite("Strict")
