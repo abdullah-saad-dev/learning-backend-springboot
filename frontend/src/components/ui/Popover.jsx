@@ -1,7 +1,9 @@
-import { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 
 /**
  * Generic viewport-aware dark popover for multi-section toolbar controls (Filter, Display).
+ * Portals to document.body so ancestor overflow/transform rules never clip it.
  */
 export default function Popover({
   trigger,
@@ -15,14 +17,24 @@ export default function Popover({
   const triggerRef = useRef(null);
   const panelRef = useRef(null);
 
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
+  const computePos = useCallback((rect, panelHeight) => {
     let left = align === 'right' ? rect.right - width : rect.left;
     left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
-    const top = Math.min(rect.bottom + 6, window.innerHeight - 260);
-    setPos({ top: Math.max(8, top), left });
-  }, [open, align, width]);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const flip = spaceBelow < panelHeight + 12 && rect.top > panelHeight;
+    const top = flip
+      ? Math.max(8, rect.top - panelHeight - 6)
+      : Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - panelHeight - 8));
+    return { top, left };
+  }, [align, width]);
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !panelRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const measuredHeight = panelRef.current.offsetHeight || 220;
+    const next = computePos(rect, measuredHeight);
+    setPos((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
+  }, [open, computePos]);
 
   useEffect(() => {
     if (!open) return;
@@ -48,6 +60,16 @@ export default function Popover({
     };
   }, [open]);
 
+  function toggle(e) {
+    e.stopPropagation();
+    if (!open && triggerRef.current) {
+      setPos(computePos(triggerRef.current.getBoundingClientRect(), 220));
+      setOpen(true);
+    } else {
+      setOpen(false);
+    }
+  }
+
   return (
     <span className="qmenu-anchor">
       <button
@@ -56,15 +78,12 @@ export default function Popover({
         className="qmenu-trigger"
         aria-expanded={open}
         aria-label={ariaLabel}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
+        onClick={toggle}
       >
         {typeof trigger === 'function' ? trigger(open) : trigger}
       </button>
 
-      {open && (
+      {open && createPortal(
         <div
           ref={panelRef}
           className="popover-panel"
@@ -72,7 +91,8 @@ export default function Popover({
           onClick={(e) => e.stopPropagation()}
         >
           {typeof children === 'function' ? children(() => setOpen(false)) : children}
-        </div>
+        </div>,
+        document.body
       )}
     </span>
   );

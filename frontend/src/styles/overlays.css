@@ -19,7 +19,7 @@
   border: 1px solid var(--line-hi);
   border-radius: 11px;
   box-shadow: 0 28px 70px rgba(0,0,0,.66);
-  animation: pop .2s var(--ease) both;
+  animation: pop .18s var(--ease);
   overflow: hidden;
 }
 @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.985) } to { opacity: 1; transform: none } }
@@ -86,7 +86,14 @@
   font-size: 13px;
   box-shadow: 0 14px 36px rgba(0,0,0,.55);
   z-index: 80;
-  animation: pop .2s var(--ease) both;
+  animation: pop .18s var(--ease);
+}
+
+.toast-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
 }
 
 .toast-undo {
