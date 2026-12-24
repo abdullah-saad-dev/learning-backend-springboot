@@ -4,6 +4,7 @@ import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,9 @@ public class AuditLogService {
     private final ProjectRepository projectRepository;
     private final AppSecurityContext securityContext;
     private final Clock clock;
+
+    @Value("${app.pagination.activity.max-size:50}")
+    private int activityMaxSize = 50;
 
     public AuditLogService(AuditLogRepository auditLogRepository,
                            ProjectRepository projectRepository,
@@ -62,14 +66,15 @@ public class AuditLogService {
     }
 
     /**
-     * Returns the 50 most recent audit log entries for a project, verifying that the caller
-     * is a member of the project first.
+     * Returns the most recent audit log entries for a project (bounded by {@code app.pagination.activity.max-size}),
+     * verifying that the caller is a member of the project first.
      */
     public List<AuditLogResponse> getProjectActivity(UUID projectId) {
         UUID userId = securityContext.getCurrentUserId();
         if (!projectRepository.isMember(projectId, userId)) {
             throw new ProjectNotFoundException("no project with id " + projectId);
         }
-        return AuditLogResponse.of(auditLogRepository.findProjectActivity(projectId));
+        int limit = Math.max(activityMaxSize, 1);
+        return AuditLogResponse.of(auditLogRepository.findProjectActivity(projectId, limit));
     }
 }

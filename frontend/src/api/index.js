@@ -313,10 +313,16 @@ export async function listActivity(projectId) {
 
 /* ── Comments ───────────────────────────────────────────────────────── */
 
-/** REAL — GET /api/tasks/{taskId}/comments */
-export async function listComments(taskId) {
-  if (!USE_LIVE_API) { await wait(120); return []; }
-  return http(`/api/tasks/${taskId}/comments`);
+/** REAL — GET /api/tasks/{taskId}/comments?page=&size= */
+export async function listComments(taskId, { page = 0, size } = {}) {
+  if (!USE_LIVE_API) {
+    await wait(120);
+    return { items: [], page: 0, size: size || 20, totalElements: 0, totalPages: 0, hasMore: false };
+  }
+  const q = new URLSearchParams();
+  q.set('page', String(page));
+  if (size !== undefined && size !== null) q.set('size', String(size));
+  return http(`/api/tasks/${taskId}/comments?${q.toString()}`);
 }
 
 /** REAL — POST /api/tasks/{taskId}/comments { body } */
@@ -360,10 +366,17 @@ export async function deleteComment(taskId, commentId) {
 
 /* ── Notifications / Inbox (SSE) ────────────────────────────────────── */
 
-/** REAL — GET /api/notifications → { items: [...], unreadCount } */
-export async function listNotifications() {
-  if (!USE_LIVE_API) { await wait(120); return { items: [], unreadCount: 0 }; }
-  return http('/api/notifications');
+/** REAL — GET /api/notifications?page=&size=&unreadOnly= → { items, unreadCount, page, size, totalElements, totalPages, hasMore } */
+export async function listNotifications({ page = 0, size, unreadOnly = false } = {}) {
+  if (!USE_LIVE_API) {
+    await wait(120);
+    return { items: [], unreadCount: 0, page: 0, size: size || 20, totalElements: 0, totalPages: 0, hasMore: false };
+  }
+  const q = new URLSearchParams();
+  q.set('page', String(page));
+  if (size !== undefined && size !== null) q.set('size', String(size));
+  if (unreadOnly) q.set('unreadOnly', 'true');
+  return http(`/api/notifications?${q.toString()}`);
 }
 
 /** REAL — PATCH /api/notifications/{id}/read */

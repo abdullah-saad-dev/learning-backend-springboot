@@ -23,6 +23,9 @@ function TypeIcon({ type }) {
 export default function InboxView({
   notifications,
   filter = 'all',
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   onOpen,
   onToggleRead,
   onArchive
@@ -111,6 +114,19 @@ export default function InboxView({
           </div>
         </div>
       ))}
+
+      {hasMore && onLoadMore && (
+        <div className="list-load-more">
+          <button
+            type="button"
+            className="btn-ghost-clean bordered"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+          >
+            {loadingMore ? 'Loading…' : 'Load older notifications'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

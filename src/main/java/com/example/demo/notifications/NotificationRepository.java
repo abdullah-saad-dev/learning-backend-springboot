@@ -1,5 +1,6 @@
 package com.example.demo.notifications;
 
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -7,20 +8,44 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface NotificationRepository extends JpaRepository<Notification, UUID> {
 
-    @Query("""
-        select n from Notification n
-        left join fetch n.actor
-        where n.recipientId = :recipientId
-          and n.archivedAt is null
-        order by n.createdAt desc
-    """)
-    List<Notification> findInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
+    @Query(
+        value = """
+            select n from Notification n
+            left join fetch n.actor
+            where n.recipientId = :recipientId
+              and n.archivedAt is null
+            order by n.createdAt desc, n.id desc
+        """,
+        countQuery = """
+            select count(n) from Notification n
+            where n.recipientId = :recipientId
+              and n.archivedAt is null
+        """
+    )
+    Page<Notification> findInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
+
+    @Query(
+        value = """
+            select n from Notification n
+            left join fetch n.actor
+            where n.recipientId = :recipientId
+              and n.archivedAt is null
+              and n.readAt is null
+            order by n.createdAt desc, n.id desc
+        """,
+        countQuery = """
+            select count(n) from Notification n
+            where n.recipientId = :recipientId
+              and n.archivedAt is null
+              and n.readAt is null
+        """
+    )
+    Page<Notification> findUnreadInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
 
     long countByRecipientIdAndReadAtIsNullAndArchivedAtIsNull(UUID recipientId);
 

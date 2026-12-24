@@ -8,6 +8,7 @@ import com.example.demo.notifications.NotificationService;
 import com.example.demo.notifications.NotificationType;
 import com.example.demo.notifications.TaskCommentEventPayload;
 import com.example.demo.notifications.TaskCommentPushEvent;
+import com.example.demo.tasks.dtos.CommentPageResponse;
 import com.example.demo.tasks.dtos.TaskCommentResponse;
 import com.example.demo.tasks.entity.Task;
 import com.example.demo.tasks.entity.TaskComment;
@@ -16,7 +17,10 @@ import com.example.demo.tasks.exceptions.TaskNotFoundException;
 import com.example.demo.tasks.repository.TaskCommentRepository;
 import com.example.demo.tasks.repository.TaskRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -24,6 +28,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,7 +42,14 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class TaskCommentService {
 
-    private static final int SNIPPET_MAX = 160;
+    @Value("${app.comments.notification-snippet-max-length:160}")
+    private int snippetMaxLength = 160;
+
+    @Value("${app.pagination.comments.default-size:20}")
+    private int defaultPageSize = 20;
+
+    @Value("${app.pagination.comments.max-size:50}")
+    private int maxPageSize = 50;
 
     private final TaskCommentRepository commentRepository;
     private final TaskRepository taskRepository;
@@ -62,9 +75,26 @@ public class TaskCommentService {
         this.clock = clock;
     }
 
-    public List<TaskComment> list(UUID taskId) {
+    public CommentPageResponse listPage(UUID taskId, int page, Integer size) {
         requireVisibleTask(taskId);
-        return commentRepository.findByTaskIdWithAuthor(taskId);
+        int safePage = Math.max(page, 0);
+        int max = Math.max(maxPageSize, 1);
+        int def = Math.min(Math.max(defaultPageSize, 1), max);
+        int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
+
+        Page<TaskComment> result = commentRepository.findPageByTaskIdWithAuthor(
+                taskId, PageRequest.of(safePage, safeSize));
+        List<TaskComment> chronological = new ArrayList<>(result.getContent());
+        Collections.reverse(chronological);
+
+        return new CommentPageResponse(
+                TaskCommentResponse.of(chronological),
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                result.hasNext()
+        );
     }
 
     @Transactional
@@ -83,7 +113,8 @@ public class TaskCommentService {
 
         UUID projectId = task.getProject().getId();
         String taskLabel = task.getTaskKey() != null ? task.getTaskKey() : task.getTitle();
-        String snippet = body.length() > SNIPPET_MAX ? body.substring(0, SNIPPET_MAX - 1) + "…" : body;
+        int maxLen = Math.max(snippetMaxLength, 1);
+        String snippet = body.length() > maxLen ? body.substring(0, maxLen - 1) + "…" : body;
 
         // Parse @mentions strictly against members of this task's project.
         Set<User> projectMembers = task.getProject().getMembersWithRole().keySet();
@@ -95,7 +126,7 @@ public class TaskCommentService {
                 notifiedIds.add(member.getId());
                 notificationService.createAndPublish(
                         member.getId(),
-                        userId,
+                        author,
                         projectId,
                         taskId,
                         saved.getId(),
@@ -112,7 +143,7 @@ public class TaskCommentService {
             if (!assigneeId.equals(userId) && !notifiedIds.contains(assigneeId)) {
                 notificationService.createAndPublish(
                         assigneeId,
-                        userId,
+                        author,
                         projectId,
                         taskId,
                         saved.getId(),

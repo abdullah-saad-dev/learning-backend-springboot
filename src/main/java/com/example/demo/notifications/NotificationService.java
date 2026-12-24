@@ -3,7 +3,9 @@ package com.example.demo.notifications;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,7 +18,11 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class NotificationService {
 
-    private static final int INBOX_LIMIT = 50;
+    @Value("${app.pagination.notifications.default-size:20}")
+    private int defaultPageSize = 20;
+
+    @Value("${app.pagination.notifications.max-size:50}")
+    private int maxPageSize = 50;
 
     private final NotificationRepository notificationRepository;
     private final UserRepository userRepository;
@@ -53,6 +59,26 @@ public class NotificationService {
             return null;
         }
         User actor = actorId != null ? userRepository.findById(actorId).orElse(null) : null;
+        return createAndPublish(recipientId, actor, projectId, taskId, commentId, type, title, body);
+    }
+
+    /**
+     * Overload accepting an already-loaded {@link User} actor to avoid repeated lookups when
+     * dispatching multiple notifications (e.g., multiple {@code @mentions}) in one action.
+     */
+    @Transactional
+    public NotificationResponse createAndPublish(UUID recipientId,
+                                                 User actor,
+                                                 UUID projectId,
+                                                 UUID taskId,
+                                                 UUID commentId,
+                                                 NotificationType type,
+                                                 String title,
+                                                 String body) {
+        UUID actorId = actor != null ? actor.getId() : null;
+        if (recipientId == null || recipientId.equals(actorId)) {
+            return null;
+        }
         Notification saved = notificationRepository.saveAndFlush(Notification.builder()
                 .recipientId(recipientId)
                 .actor(actor)
@@ -69,7 +95,7 @@ public class NotificationService {
                 saved.getType(),
                 saved.getTitle(),
                 saved.getBody(),
-                actor != null ? actor.getId() : null,
+                actorId,
                 actor != null ? actor.getUsername() : null,
                 saved.getProjectId(),
                 saved.getTaskId(),
@@ -83,11 +109,30 @@ public class NotificationService {
     }
 
     public InboxResponse getInbox() {
+        return getInbox(0, null, false);
+    }
+
+    public InboxResponse getInbox(int page, Integer size, boolean unreadOnly) {
         UUID userId = securityContext.getCurrentUserId();
-        List<NotificationResponse> items = NotificationResponse.of(
-                notificationRepository.findInbox(userId, PageRequest.of(0, INBOX_LIMIT)));
+        int safePage = Math.max(page, 0);
+        int max = Math.max(maxPageSize, 1);
+        int def = Math.min(Math.max(defaultPageSize, 1), max);
+        int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
+
+        PageRequest pageable = PageRequest.of(safePage, safeSize);
+        Page<Notification> pageResult = unreadOnly
+                ? notificationRepository.findUnreadInbox(userId, pageable)
+                : notificationRepository.findInbox(userId, pageable);
         long unreadCount = notificationRepository.countByRecipientIdAndReadAtIsNullAndArchivedAtIsNull(userId);
-        return new InboxResponse(items, unreadCount);
+        return new InboxResponse(
+                NotificationResponse.of(pageResult.getContent()),
+                unreadCount,
+                pageResult.getNumber(),
+                pageResult.getSize(),
+                pageResult.getTotalElements(),
+                pageResult.getTotalPages(),
+                pageResult.hasNext()
+        );
     }
 
     @Transactional

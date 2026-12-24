@@ -19,6 +19,7 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, UUID> {
                OR (a.entity_type = 'TASK' AND a.changes ->> 'projectId' = CAST(:projectId AS text))
                OR (a.entity_type = 'TASK' AND a.entity_id IN (SELECT t.id FROM tasks t WHERE t.project_id = :projectId))
             ORDER BY a.created_at DESC
+            LIMIT :limit
             """, nativeQuery = true)
-    List<AuditLog> findProjectActivity(@Param("projectId") UUID projectId);
+    List<AuditLog> findProjectActivity(@Param("projectId") UUID projectId, @Param("limit") int limit);
 }

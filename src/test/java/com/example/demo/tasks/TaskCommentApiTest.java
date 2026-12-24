@@ -92,8 +92,10 @@ class TaskCommentApiTest {
 
         mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].id").value(commentId));
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].id").value(commentId))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.hasMore").value(false));
 
         // Outsider receives 404 on every verb (no cross-tenant existence leak).
         mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(OUTSIDER)))
@@ -250,6 +252,51 @@ class TaskCommentApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.unreadCount").value(2))
                 .andExpect(jsonPath("$.items[0].type").value("TASK_COMMENTED"));
+    }
+
+    @Test
+    void listCommentsPaginatesNewestPageFirstInChronologicalOrderAndClampsSize() throws Exception {
+        for (int i = 1; i <= 5; i++) {
+            mvc.perform(post("/api/tasks/{taskId}/comments", taskId).with(as(BOB))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"body":"c%d"}""".formatted(i)))
+                    .andExpect(status().isCreated());
+        }
+
+        // Page 0 holds the newest 2 comments, returned oldest -> newest for chat display.
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("page", "0").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.items[0].body").value("c4"))
+                .andExpect(jsonPath("$.items[1].body").value("c5"))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.totalElements").value(5))
+                .andExpect(jsonPath("$.totalPages").value(3))
+                .andExpect(jsonPath("$.hasMore").value(true));
+
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("page", "1").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.items[0].body").value("c2"))
+                .andExpect(jsonPath("$.items[1].body").value("c3"))
+                .andExpect(jsonPath("$.hasMore").value(true));
+
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("page", "2").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].body").value("c1"))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        // Oversized requests are clamped to app.pagination.comments.max-size (50).
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(50));
     }
 
     private static RequestPostProcessor as(UUID userId) {

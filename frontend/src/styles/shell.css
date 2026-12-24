@@ -1359,6 +1359,8 @@
 }
 
 .comments-wrap { display: flex; flex-direction: column; gap: 12px; }
+.comments-load-more { display: flex; justify-content: center; padding: 2px 0 4px; }
+.list-load-more { display: flex; justify-content: center; padding: 14px 20px 18px; }
 .comment-list { display: flex; flex-direction: column; gap: 10px; }
 .comment-item {
   max-width: 86%;

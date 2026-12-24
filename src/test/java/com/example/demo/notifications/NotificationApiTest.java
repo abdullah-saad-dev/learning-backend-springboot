@@ -116,6 +116,61 @@ class NotificationApiTest {
     }
 
     @Test
+    void inboxSupportsPaginationUnreadOnlyFilterAndMaxSizeClamping() throws Exception {
+        // Assign Bob to a task -> TASK_ASSIGNED
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Paginate inbox","status":"TODO","assigneeId":"%s"}"""
+                                .formatted(PROJECT, BOB)))
+                .andExpect(status().isCreated());
+
+        // Promote Bob to Manager -> PROJECT_MANAGER_PROMOTED
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/api/projects/{id}/members/{userId}/role", PROJECT, BOB).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"role":"MANAGER"}"""))
+                .andExpect(status().isOk());
+
+        MvcResult page0 = mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(1))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.unreadCount").value(2))
+                .andReturn();
+
+        mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        String firstId = JsonPath.read(page0.getResponse().getContentAsString(), "$.items[0].id");
+        mvc.perform(patch("/api/notifications/{id}/read", firstId).with(as(BOB)))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("unreadOnly", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.unreadCount").value(1));
+
+        // Oversized requests are clamped to app.pagination.notifications.max-size (50).
+        mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(50));
+    }
+
+    @Test
     void sseStreamOpensTextEventStreamWithoutProxyBuffering() throws Exception {
         mvc.perform(get("/api/notifications/stream").with(as(BOB))
                         .accept(MediaType.TEXT_EVENT_STREAM))

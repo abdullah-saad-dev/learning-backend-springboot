@@ -26,8 +26,11 @@ public class NotificationController {
     }
 
     @GetMapping
-    public InboxResponse getInbox() {
-        return notificationService.getInbox();
+    public InboxResponse getInbox(
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", required = false) Integer size,
+            @RequestParam(name = "unreadOnly", defaultValue = "false") boolean unreadOnly) {
+        return notificationService.getInbox(page, size, unreadOnly);
     }
 
     @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

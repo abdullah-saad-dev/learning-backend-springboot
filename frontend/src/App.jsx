@@ -58,6 +58,9 @@ export default function App() {
   const [membersByProject, setMembersByProject] = useState({});
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notifPage, setNotifPage] = useState(0);
+  const [notifHasMore, setNotifHasMore] = useState(false);
+  const [notifLoadingMore, setNotifLoadingMore] = useState(false);
   const [inboxFilter, setInboxFilter] = useState('all');
 
   const [view, setView] = useState({ type: 'mine' });
@@ -325,6 +328,8 @@ export default function App() {
         setTasks(t);
         setNotifications(inbox?.items || []);
         setUnreadCount(inbox?.unreadCount ?? 0);
+        setNotifPage(inbox?.page ?? 0);
+        setNotifHasMore(Boolean(inbox?.hasMore));
         loadMembersForProjects(p);
       })
       .catch(() => {
@@ -607,6 +612,26 @@ export default function App() {
     setNewTaskOpen(true);
   }, [projects.length, notify]);
 
+  const handleLoadMoreNotifications = useCallback(async () => {
+    if (notifLoadingMore || !notifHasMore) return;
+    setNotifLoadingMore(true);
+    try {
+      const next = await api.listNotifications({ page: notifPage + 1 });
+      setNotifications((prev) => {
+        const seen = new Set(prev.map((n) => n.id));
+        const appended = (next?.items || []).filter((n) => !seen.has(n.id));
+        return [...prev, ...appended];
+      });
+      if (typeof next?.unreadCount === 'number') setUnreadCount(next.unreadCount);
+      setNotifPage(next?.page ?? notifPage + 1);
+      setNotifHasMore(Boolean(next?.hasMore));
+    } catch {
+      notify('Could not load older notifications.');
+    } finally {
+      setNotifLoadingMore(false);
+    }
+  }, [notifLoadingMore, notifHasMore, notifPage, notify]);
+
   const handleToggleNotificationRead = useCallback(async (item) => {
     const nextRead = !item.read;
     setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, read: nextRead } : n)));
@@ -701,6 +726,9 @@ export default function App() {
     setTasks([]);
     setNotifications([]);
     setUnreadCount(0);
+    setNotifPage(0);
+    setNotifHasMore(false);
+    setNotifLoadingMore(false);
     setSelectedId(null);
     setView({ type: 'mine' });
   }
@@ -782,6 +810,9 @@ export default function App() {
             <InboxView
               notifications={notifications}
               filter={inboxFilter}
+              hasMore={notifHasMore}
+              loadingMore={notifLoadingMore}
+              onLoadMore={handleLoadMoreNotifications}
               onOpen={handleOpenNotification}
               onToggleRead={handleToggleNotificationRead}
               onArchive={handleArchiveNotification}

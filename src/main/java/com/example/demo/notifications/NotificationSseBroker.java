@@ -1,6 +1,7 @@
 package com.example.demo.notifications;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
@@ -23,12 +24,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Component
 public class NotificationSseBroker {
 
-    private static final long EMITTER_TIMEOUT_MS = 30 * 60_000L;
+    @Value("${app.sse.emitter-timeout-ms:1800000}")
+    private long emitterTimeoutMs = 1_800_000L;
 
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> emittersByUser = new ConcurrentHashMap<>();
 
     public SseEmitter subscribe(UUID userId) {
-        SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT_MS);
+        SseEmitter emitter = new SseEmitter(emitterTimeoutMs);
         emittersByUser.computeIfAbsent(userId, ignored -> new CopyOnWriteArrayList<>()).add(emitter);
 
         Runnable cleanup = () -> removeEmitter(userId, emitter);
@@ -97,7 +99,7 @@ public class NotificationSseBroker {
         }
     }
 
-    @Scheduled(fixedRate = 25_000)
+    @Scheduled(fixedRateString = "${app.sse.heartbeat-interval-ms:25000}")
     public void sendHeartbeats() {
         for (Map.Entry<UUID, CopyOnWriteArrayList<SseEmitter>> entry : emittersByUser.entrySet()) {
             UUID userId = entry.getKey();

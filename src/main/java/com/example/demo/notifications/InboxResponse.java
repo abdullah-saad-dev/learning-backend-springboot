@@ -4,6 +4,11 @@ import java.util.List;
 
 public record InboxResponse(
         List<NotificationResponse> items,
-        long unreadCount
+        long unreadCount,
+        int page,
+        int size,
+        long totalElements,
+        int totalPages,
+        boolean hasMore
 ) {
 }

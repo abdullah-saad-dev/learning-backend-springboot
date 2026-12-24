@@ -1,5 +1,6 @@
 package com.example.demo.tasks;
 
+import com.example.demo.tasks.dtos.CommentPageResponse;
 import com.example.demo.tasks.dtos.CreateCommentRequest;
 import com.example.demo.tasks.dtos.TaskCommentResponse;
 import com.example.demo.tasks.dtos.UpdateCommentRequest;
@@ -10,7 +11,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -24,8 +24,11 @@ public class TaskCommentController {
     }
 
     @GetMapping
-    public List<TaskCommentResponse> list(@PathVariable("taskId") UUID taskId) {
-        return TaskCommentResponse.of(commentService.list(taskId));
+    public CommentPageResponse list(
+            @PathVariable("taskId") UUID taskId,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", required = false) Integer size) {
+        return commentService.listPage(taskId, page, size);
     }
 
     @PostMapping
