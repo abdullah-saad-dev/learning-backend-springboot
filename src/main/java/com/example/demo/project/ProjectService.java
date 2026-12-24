@@ -23,9 +23,11 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -103,12 +105,17 @@ public class ProjectService {
     public Project create(CreateProjectRequest r) {
         User current = userRepository.getReferenceById(securityContext.getCurrentUserId());
         Map<User, ProjectRole> members = new HashMap<>();
-        if (r.members() != null) {
-            for (Map.Entry<UUID, ProjectRole> entry : r.members().entrySet()) {
-                if (entry.getKey() != null && !entry.getKey().equals(current.getId())) {
-                    userRepository.findById(entry.getKey()).ifPresent(user ->
-                            members.put(user, entry.getValue() != null ? entry.getValue() : ProjectRole.MEMBER)
-                    );
+        if (r.members() != null && !r.members().isEmpty()) {
+            Set<UUID> memberIds = new LinkedHashSet<>();
+            for (UUID memberId : r.members().keySet()) {
+                if (memberId != null && !memberId.equals(current.getId())) {
+                    memberIds.add(memberId);
+                }
+            }
+            if (!memberIds.isEmpty()) {
+                for (User user : userRepository.findAllById(memberIds)) {
+                    ProjectRole role = r.members().get(user.getId());
+                    members.put(user, role != null ? role : ProjectRole.MEMBER);
                 }
             }
         }

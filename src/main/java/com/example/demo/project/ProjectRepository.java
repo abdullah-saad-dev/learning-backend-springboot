@@ -13,21 +13,31 @@ import java.util.UUID;
 
 public interface ProjectRepository extends JpaRepository<Project, UUID> {
     @Query("""
-                select p from Project as p 
-                left join p.membersWithRole m     
-                where (cast(:name as String) is null or upper(p.name) = upper(cast(:name as String)))
-                and   (:status is null or :status = p.status)
+                select distinct p from Project as p
+                left join fetch p.membersWithRole
+                where exists (
+                    select 1 from Project p2
+                    join p2.membersWithRole m
+                    where p2.id = p.id
+                      and key(m).id = :userId
+                )
+                and (cast(:name as String) is null or upper(p.name) = upper(cast(:name as String)))
+                and (:status is null or :status = p.status)
                 and (:priority is null or :priority = p.priority)
-                and :userId = KEY(m).id             
             """)
     List<Project> search(@Param("name") String name, @Param("userId") UUID userId,
                          @Param("status") ProjectStatus status, @Param("priority") ProjectPriority priority);
 
     @Query("""
-                SELECT p FROM Project as p
-                LEFT JOIN p.membersWithRole m
-                WHERE p.id = :projectId
-                AND   KEY(m).id = :userId                    
+                select distinct p from Project as p
+                left join fetch p.membersWithRole
+                where p.id = :projectId
+                  and exists (
+                      select 1 from Project p2
+                      join p2.membersWithRole m
+                      where p2.id = p.id
+                        and key(m).id = :userId
+                  )
             """)
     Optional<Project> findByIdAndUserId(@Param("projectId") UUID projectId, @Param("userId") UUID userId);
 

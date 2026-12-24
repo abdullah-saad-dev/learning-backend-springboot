@@ -15,9 +15,11 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -129,12 +131,16 @@ public class NotificationEventListener {
 
         Object rawManagerIds = changes.get("managerIds");
         if (rawManagerIds instanceof Iterable<?> iterable) {
+            Set<UUID> managerIds = new LinkedHashSet<>();
             for (Object item : iterable) {
                 UUID managerId = parseUuid(asString(item));
                 if (managerId != null) {
-                    userRepository.findById(managerId)
-                            .ifPresent(manager -> sendProjectManagerEmail(manager, resolvedName));
+                    managerIds.add(managerId);
                 }
+            }
+            if (!managerIds.isEmpty()) {
+                userRepository.findAllById(managerIds)
+                        .forEach(manager -> sendProjectManagerEmail(manager, resolvedName));
             }
             return;
         }

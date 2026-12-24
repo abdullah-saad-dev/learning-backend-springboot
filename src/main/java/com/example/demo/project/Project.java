@@ -7,6 +7,7 @@ import com.example.demo.project.enums.ProjectStatus;
 import com.example.demo.tasks.entity.Task;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.UuidGenerator;
 
 import java.time.Instant;
@@ -54,7 +55,8 @@ public class Project {
     private int nextTaskNumber;
 
     @Builder.Default
-    @ElementCollection(fetch = FetchType.EAGER)
+    @ElementCollection(fetch = FetchType.LAZY)
+    @BatchSize(size = 50)
     @CollectionTable(
             name = "projects_users",
             joinColumns = @JoinColumn(name = "project_id")

@@ -249,6 +249,38 @@ class ProjectApiTest {
                 .andExpect(jsonPath("$.assigneeId").value(nullValue()));
     }
 
+    @Test
+    void listProjectsReturnsFullMemberCountsAcrossMultipleProjects() throws Exception {
+        String p1 = createProject(ALICE, "Alpha");
+        String p2 = createProject(ALICE, "Beta");
+
+        mvc.perform(post("/api/projects/{id}/members", p1).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"%s","role":"MEMBER"}""".formatted(BOB)))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/projects/{id}/members", p1).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"%s","role":"MEMBER"}""".formatted(CHARLIE)))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/projects/{id}/members", p2).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"%s","role":"MEMBER"}""".formatted(BOB)))
+                .andExpect(status().isOk());
+
+        // Bob belongs to both projects; left join fetch + exists must load ALL members of each project
+        // so memberCount is 3 (Alpha) and 2 (Beta), not truncated to 1 or failing lazily.
+        mvc.perform(get("/api/projects").with(as(BOB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[?(@.name == 'Alpha')].memberCount", hasItem(3)))
+                .andExpect(jsonPath("$[?(@.name == 'Alpha')].role", hasItem("MEMBER")))
+                .andExpect(jsonPath("$[?(@.name == 'Beta')].memberCount", hasItem(2)))
+                .andExpect(jsonPath("$[?(@.name == 'Beta')].role", hasItem("MEMBER")));
+    }
+
     private String createProject(UUID owner, String name) throws Exception {
         MvcResult result = mvc.perform(post("/api/projects").with(as(owner))
                         .contentType(MediaType.APPLICATION_JSON)
