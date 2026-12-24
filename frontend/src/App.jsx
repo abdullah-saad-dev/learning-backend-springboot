@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { USE_LIVE_API } from './config.js';
 import * as api from './api/index.js';
 import { isTaskClosed, priorityMeta } from './lib/tasks.js';
+import { playNotificationSound } from './lib/sound.js';
 
 import AuthScreen from './components/auth/AuthScreen.jsx';
 import Rail from './components/shell/Rail.jsx';
@@ -9,6 +10,7 @@ import TopBar from './components/shell/TopBar.jsx';
 import TaskList from './components/tasks/TaskList.jsx';
 import ProjectsView from './components/projects/ProjectsView.jsx';
 import ProjectOverview from './components/projects/ProjectOverview.jsx';
+import InboxView from './components/inbox/InboxView.jsx';
 import Inspector from './components/tasks/Inspector.jsx';
 import Palette from './components/overlays/Palette.jsx';
 import ConfirmSheet from './components/overlays/ConfirmSheet.jsx';
@@ -54,6 +56,9 @@ export default function App() {
   const [projects, setProjects] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [membersByProject, setMembersByProject] = useState({});
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [inboxFilter, setInboxFilter] = useState('all');
 
   const [view, setView] = useState({ type: 'mine' });
   const [projectTab, setProjectTab] = useState('tasks');
@@ -92,11 +97,21 @@ export default function App() {
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const toggleChainsRef = useRef(new Map());
+  const commentListenersRef = useRef(new Set());
+  const handleOpenNotificationRef = useRef(null);
 
-  const notify = useCallback((msg) => {
+  const subscribeCommentEvents = useCallback((listener) => {
+    commentListenersRef.current.add(listener);
+    return () => {
+      commentListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const notify = useCallback((msg, options = {}) => {
+    const { duration = 2600, actionLabel, onAction } = options;
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast(msg);
-    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
+    setToast(actionLabel && onAction ? { msg, actionLabel, onAction } : msg);
+    toastTimerRef.current = setTimeout(() => setToast(null), duration);
   }, []);
 
   const clearPendingTimers = useCallback(() => {
@@ -297,17 +312,58 @@ export default function App() {
   useEffect(() => {
     if (!me) return;
     let live = true;
-    Promise.all([api.listProjects(), api.listTasks()])
-      .then(([p, t]) => {
+    const abort = new AbortController();
+
+    Promise.all([
+      api.listProjects(),
+      api.listTasks(),
+      api.listNotifications().catch(() => ({ items: [], unreadCount: 0 }))
+    ])
+      .then(([p, t, inbox]) => {
         if (!live) return;
         setProjects(p);
         setTasks(t);
+        setNotifications(inbox?.items || []);
+        setUnreadCount(inbox?.unreadCount ?? 0);
         loadMembersForProjects(p);
       })
       .catch(() => {
         if (live) notify('Could not load workspace data.');
       });
-    return () => { live = false; };
+
+    api.subscribeNotifications({
+      onNotification: (incoming) => {
+        if (!live) return;
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === incoming.id)) return prev;
+          return [incoming, ...prev].slice(0, 50);
+        });
+        if (!incoming.read) {
+          setUnreadCount((c) => c + 1);
+        }
+        playNotificationSound();
+        const who = incoming.actorUsername ? `${incoming.actorUsername}: ` : '';
+        notify(`${who}${incoming.title}`, {
+          duration: 5000,
+          actionLabel: 'Open',
+          onAction: () => {
+            setToast(null);
+            handleOpenNotificationRef.current?.(incoming);
+          }
+        });
+      },
+      onCommentEvent: (evt) => {
+        if (!live) return;
+        for (const listener of commentListenersRef.current) {
+          listener(evt);
+        }
+      }
+    }, abort.signal);
+
+    return () => {
+      live = false;
+      abort.abort();
+    };
   }, [me, notify, loadMembersForProjects]);
 
   useEffect(() => {
@@ -551,6 +607,82 @@ export default function App() {
     setNewTaskOpen(true);
   }, [projects.length, notify]);
 
+  const handleToggleNotificationRead = useCallback(async (item) => {
+    const nextRead = !item.read;
+    setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, read: nextRead } : n)));
+    setUnreadCount((c) => Math.max(0, c + (nextRead ? -1 : 1)));
+    try {
+      const updated = nextRead
+        ? await api.markNotificationRead(item.id)
+        : await api.markNotificationUnread(item.id);
+      if (updated) {
+        setNotifications((prev) => prev.map((n) => (n.id === item.id ? updated : n)));
+      }
+    } catch {
+      setNotifications((prev) => prev.map((n) => (n.id === item.id ? item : n)));
+      setUnreadCount((c) => Math.max(0, c + (nextRead ? 1 : -1)));
+      notify('Could not update notification.');
+    }
+  }, [notify]);
+
+  const handleMarkAllRead = useCallback(async () => {
+    const prev = notifications;
+    const prevCount = unreadCount;
+    setNotifications((list) => list.map((n) => ({ ...n, read: true })));
+    setUnreadCount(0);
+    try {
+      await api.markAllNotificationsRead();
+    } catch {
+      setNotifications(prev);
+      setUnreadCount(prevCount);
+      notify('Could not mark all as read.');
+    }
+  }, [notifications, unreadCount, notify]);
+
+  const handleArchiveNotification = useCallback(async (item) => {
+    const prev = notifications;
+    const prevCount = unreadCount;
+    setNotifications((list) => list.filter((n) => n.id !== item.id));
+    if (!item.read) setUnreadCount((c) => Math.max(0, c - 1));
+    try {
+      await api.archiveNotification(item.id);
+    } catch {
+      setNotifications(prev);
+      setUnreadCount(prevCount);
+      notify('Could not archive notification.');
+    }
+  }, [notifications, unreadCount, notify]);
+
+  const handleOpenNotification = useCallback(async (item) => {
+    if (!item.read) {
+      handleToggleNotificationRead(item);
+    }
+    if (item.taskId) {
+      if (item.projectId) {
+        setView({ type: 'project', id: item.projectId });
+        setProjectTab('tasks');
+      } else {
+        setView({ type: 'all' });
+      }
+      setFilter('all');
+      setStatusFilter('all');
+      setPriorityFilter('all');
+      setSelectedId(item.taskId);
+      setConflictOn(null);
+      setStickyTaskIds(new Set());
+      if (!tasksRef.current.some((t) => t.id === item.taskId)) {
+        await reloadData();
+        setSelectedId(item.taskId);
+      }
+    } else if (item.projectId) {
+      setView({ type: 'project', id: item.projectId });
+      setProjectTab('overview');
+      setSelectedId(null);
+    }
+  }, [handleToggleNotificationRead, reloadData]);
+
+  handleOpenNotificationRef.current = handleOpenNotification;
+
   async function doLogout(scope) {
     setConfirmScope(null);
     clearPendingTimers();
@@ -567,6 +699,8 @@ export default function App() {
     setMode('login');
     setProjects([]);
     setTasks([]);
+    setNotifications([]);
+    setUnreadCount(0);
     setSelectedId(null);
     setView({ type: 'mine' });
   }
@@ -580,9 +714,11 @@ export default function App() {
   }
 
   const isProjectsView = view.type === 'projects';
+  const isInboxView = view.type === 'inbox';
   const isProjectOverviewOrActivity = Boolean(activeProject && projectTab !== 'tasks');
   const heading =
-    view.type === 'mine' ? 'My tasks'
+    view.type === 'inbox' ? 'Inbox'
+    : view.type === 'mine' ? 'My tasks'
     : view.type === 'all' ? 'All tasks'
     : view.type === 'projects' ? 'Projects'
     : activeProject ? activeProject.name
@@ -593,7 +729,7 @@ export default function App() {
   return (
     <div className="shell">
       <Rail
-        me={me} projects={projects} tasks={tasks} view={view}
+        me={me} projects={projects} tasks={tasks} unreadCount={unreadCount} view={view}
         onView={(v) => goTo(v, 'tasks')}
         onOpenPalette={() => setPaletteOpen(true)}
         onNewTask={() => handleOpenNewTask(activeProject?.id)}
@@ -607,6 +743,11 @@ export default function App() {
           view={view}
           heading={heading}
           isProjectsView={isProjectsView}
+          isInboxView={isInboxView}
+          inboxFilter={inboxFilter}
+          onInboxFilter={setInboxFilter}
+          unreadCount={unreadCount}
+          onMarkAllRead={handleMarkAllRead}
           project={activeProject}
           projectTab={projectTab}
           onProjectTab={(tab) => { setProjectTab(tab); setSelectedId(null); }}
@@ -636,8 +777,16 @@ export default function App() {
           onNewProject={() => setNewProjectOpen(true)}
         />
 
-        <div className={`board${!isProjectsView && !isProjectOverviewOrActivity && selected ? ' with-panel' : ''}`}>
-          {isProjectsView ? (
+        <div className={`board${!isInboxView && !isProjectsView && !isProjectOverviewOrActivity && selected ? ' with-panel' : ''}`}>
+          {isInboxView ? (
+            <InboxView
+              notifications={notifications}
+              filter={inboxFilter}
+              onOpen={handleOpenNotification}
+              onToggleRead={handleToggleNotificationRead}
+              onArchive={handleArchiveNotification}
+            />
+          ) : isProjectsView ? (
             <ProjectsView
               projects={projects}
               tasks={tasks}
@@ -683,12 +832,13 @@ export default function App() {
             />
           )}
 
-          {!isProjectsView && !isProjectOverviewOrActivity && selected && (
+          {!isInboxView && !isProjectsView && !isProjectOverviewOrActivity && selected && (
             <Inspector
               task={selected}
               project={projectsById[selected.projectId]}
               me={me}
               conflict={conflictOn === selected.id}
+              subscribeCommentEvents={subscribeCommentEvents}
               onConflict={(id) => setConflictOn(id)}
               onQuickStatus={quickStatus}
               onQuickPriority={quickPriority}
@@ -732,6 +882,8 @@ export default function App() {
       {newTaskOpen && (
         <NewTaskSheet
           projects={projects}
+          membersByProject={membersByProject}
+          me={me}
           defaultProjectId={newTaskProjectId || activeProject?.id}
           defaultStatus={newTaskDefaultStatus}
           onClose={() => { setNewTaskOpen(false); setNewTaskProjectId(null); setNewTaskDefaultStatus('TODO'); }}
@@ -822,7 +974,25 @@ export default function App() {
           <span key={pendingDelete.item.id} className="toast-bar" />
         </div>
       ) : (
-        toast && <div className="toast" role="status">{toast}</div>
+        toast && (
+          typeof toast === 'object' && toast.actionLabel && toast.onAction ? (
+            <div className="toast toast-action" role="status" aria-live="polite" onClick={toast.onAction}>
+              <span>{toast.msg}</span>
+              <button
+                type="button"
+                className="toast-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toast.onAction();
+                }}
+              >
+                {toast.actionLabel}
+              </button>
+            </div>
+          ) : (
+            <div className="toast" role="status">{typeof toast === 'string' ? toast : toast.msg}</div>
+          )
+        )
       )}
 
       {/* Only while the data is fake. It disappears on its own when the flag flips. */}

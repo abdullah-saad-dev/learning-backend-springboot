@@ -27,6 +27,36 @@ export function fmtDate(iso) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
+export function fmtDateTime(iso) {
+  const d = parseDate(iso);
+  if (!d || Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+const RELATIVE_THRESHOLD_DAYS = 14;
+
+export function fmtRelativeTime(iso, nowMs = Date.now()) {
+  const d = parseDate(iso);
+  if (!d || Number.isNaN(d.getTime())) return '—';
+  const diffSec = Math.max(0, Math.floor((nowMs - d.getTime()) / 1000));
+  if (diffSec < 5) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days < RELATIVE_THRESHOLD_DAYS) return `${days}d ago`;
+  const sameYear = d.getFullYear() === new Date(nowMs).getFullYear();
+  return d.toLocaleDateString('en-GB', sameYear
+    ? { day: 'numeric', month: 'short' }
+    : { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 export function daysFrom(iso) {
   const d = parseDate(iso);
   if (!d || Number.isNaN(d.getTime())) return null;

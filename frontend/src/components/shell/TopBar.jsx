@@ -2,6 +2,8 @@ import { roleClass, isLead } from '../../lib/roles.js';
 import { TASK_STATUSES, TASK_PRIORITIES } from '../../lib/tasks.js';
 import Popover from '../ui/Popover.jsx';
 import {
+  InboxIcon,
+  CheckDoubleIcon,
   UserCheckIcon,
   LayersIcon,
   ProjectCubeIcon,
@@ -35,10 +37,20 @@ const PROJECT_TABS = [
   ['tasks', 'Tasks']
 ];
 
+const INBOX_SCOPES = [
+  ['all', 'All'],
+  ['unread', 'Unread']
+];
+
 export default function TopBar({
   view,
   heading,
   isProjectsView,
+  isInboxView = false,
+  inboxFilter = 'all',
+  onInboxFilter,
+  unreadCount = 0,
+  onMarkAllRead,
   project,
   projectTab = 'tasks',
   onProjectTab,
@@ -64,7 +76,7 @@ export default function TopBar({
   onNewTask,
   onNewProject
 }) {
-  const showTaskControls = !isProjectsView && (!project || projectTab === 'tasks');
+  const showTaskControls = !isProjectsView && !isInboxView && (!project || projectTab === 'tasks');
   const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (priorityFilter !== 'all' ? 1 : 0);
   const rCls = project ? roleClass(project) : '';
 
@@ -73,6 +85,13 @@ export default function TopBar({
       {/* ── Row 1: Breadcrumb Bar (44px) ── */}
       <div className="canvas-bar">
         <div className="crumbs">
+          {isInboxView && (
+            <>
+              <InboxIcon />
+              <span className="crumb-current">Inbox</span>
+            </>
+          )}
+
           {isProjectsView && (
             <>
               <ProjectCubeIcon size={14} className="crumb-icon" />
@@ -117,7 +136,14 @@ export default function TopBar({
         </div>
 
         <div className="canvas-bar-actions">
-          {isProjectsView ? (
+          {isInboxView ? (
+            unreadCount > 0 && onMarkAllRead && (
+              <button type="button" className="btn-ghost-clean" onClick={onMarkAllRead}>
+                <CheckDoubleIcon size={13} />
+                <span>Mark all read</span>
+              </button>
+            )
+          ) : isProjectsView ? (
             onNewProject && (
               <button type="button" className="btn-ghost-clean" onClick={onNewProject}>
                 <PlusIcon size={13} />
@@ -150,6 +176,22 @@ export default function TopBar({
       {/* ── Row 2: Pill Tabs & Controls (40px) ── */}
       <div className="canvas-subbar">
         <div className="pill-tabs" role="tablist">
+          {isInboxView && INBOX_SCOPES.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={inboxFilter === key ? 'true' : 'false'}
+              className={`pill-tab${inboxFilter === key ? ' active' : ''}`}
+              onClick={() => onInboxFilter?.(key)}
+            >
+              <span>{label}</span>
+              {key === 'unread' && unreadCount > 0 && (
+                <span className="pill-tab-count">{unreadCount}</span>
+              )}
+            </button>
+          ))}
+
           {isProjectsView && PROJECT_SCOPES.map(([key, label]) => (
             <button
               key={key}
@@ -163,7 +205,7 @@ export default function TopBar({
             </button>
           ))}
 
-          {!isProjectsView && !project && TASK_SCOPES.map(([key, label]) => (
+          {!isProjectsView && !isInboxView && !project && TASK_SCOPES.map(([key, label]) => (
             <button
               key={key}
               type="button"

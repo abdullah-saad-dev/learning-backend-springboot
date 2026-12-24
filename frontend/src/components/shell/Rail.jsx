@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { isTaskClosed } from '../../lib/tasks.js';
 import {
+  InboxIcon,
   UserCheckIcon,
   LayersIcon,
   ProjectCubeIcon,
@@ -15,6 +16,7 @@ export default function Rail({
   me,
   projects,
   tasks,
+  unreadCount = 0,
   view,
   onView,
   onOpenPalette,
@@ -64,6 +66,17 @@ export default function Rail({
       {/* ── Scrollable Navigation ── */}
       <div className="rail-scroll">
         <div className="rail-section-list">
+          <button
+            type="button"
+            className="rail-item"
+            aria-current={view.type === 'inbox' ? 'true' : 'false'}
+            onClick={() => onView({ type: 'inbox' })}
+          >
+            <InboxIcon />
+            <span className="rail-item-label">Inbox</span>
+            {unreadCount > 0 && <span className="rail-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+          </button>
+
           <button
             type="button"
             className="rail-item"

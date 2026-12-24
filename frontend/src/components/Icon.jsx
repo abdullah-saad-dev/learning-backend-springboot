@@ -165,6 +165,50 @@ export function ActivityIcon({ size = 13 }) {
   );
 }
 
+export function CommentIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 3.8A1.5 1.5 0 014 2.3h8a1.5 1.5 0 011.5 1.5v5.9a1.5 1.5 0 01-1.5 1.5H7l-3.3 2.5v-2.5H4a1.5 1.5 0 01-1.5-1.5V3.8z"
+            stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function AtSignIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.6" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M10.6 6.2v2.7a1.7 1.7 0 003.4 0V8a6 6 0 10-2.6 4.9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function ArchiveIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="3" rx="1" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M3.2 5.5v6.8a1.2 1.2 0 001.2 1.2h7.2a1.2 1.2 0 001.2-1.2V5.5M6.3 8.8h3.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function MailOpenIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.2 6.5L8 2.4l5.8 4.1v5.8a1.2 1.2 0 01-1.2 1.2H3.4a1.2 1.2 0 01-1.2-1.2V6.5z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M2.2 6.5L8 10.2l5.8-3.7" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function CheckDoubleIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M1.8 8.6l2.6 2.6L9.8 5.2M6.8 11.2l1.2 1.2L14 5.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function ChevronIcon({ rotated = false, size = 11 }) {
   return (
     <svg

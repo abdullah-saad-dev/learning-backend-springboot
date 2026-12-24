@@ -50,6 +50,8 @@ function formatActivityMessage(item) {
     case 'TASK_UPDATED': return `updated ${ch.taskKey || ch.title || 'a task'}`;
     case 'TASK_STATUS_CHANGED': return `moved ${ch.taskKey || ch.title || 'a task'} to ${statusMeta(ch.status).label}`;
     case 'TASK_DELETED': return `deleted ${ch.taskKey || ch.title || 'a task'}`;
+    case 'TASK_COMMENT_DELETED': return `removed a comment on ${ch.taskKey || ch.title || 'a task'}`;
+    case 'TASK_COMMENTED': return `commented on ${ch.taskKey || ch.title || 'a task'}`;
     default: return act.replace(/_/g, ' ').toLowerCase();
   }
 }

@@ -8,7 +8,7 @@
  * folder knows which is which.
  */
 import { USE_LIVE_API } from '../config.js';
-import { http, setAccessToken, wait, clone } from './client.js';
+import { http, openEventStream, restoreSession, setAccessToken, wait, clone } from './client.js';
 import { FIXTURES } from './fixtures.js';
 
 /* ── Auth ───────────────────────────────────────────────────────────── */
@@ -55,8 +55,7 @@ export async function signup(username, email, password, otp) {
 /** REAL — POST /auth/refresh reads the cookie and returns a fresh JWT. */
 export async function refresh() {
   if (!USE_LIVE_API) return clone(FIXTURES.me);
-  const jwt = await http('/auth/refresh', { method: 'POST' });
-  setAccessToken(jwt.accessToken);
+  await restoreSession();
   return me();
 }
 
@@ -310,4 +309,104 @@ export async function updateMemberRole(projectId, userId, role) {
 export async function listActivity(projectId) {
   if (!USE_LIVE_API) { await wait(200); return []; }
   return http(`/api/projects/${projectId}/activity`);
+}
+
+/* ── Comments ───────────────────────────────────────────────────────── */
+
+/** REAL — GET /api/tasks/{taskId}/comments */
+export async function listComments(taskId) {
+  if (!USE_LIVE_API) { await wait(120); return []; }
+  return http(`/api/tasks/${taskId}/comments`);
+}
+
+/** REAL — POST /api/tasks/{taskId}/comments { body } */
+export async function createComment(taskId, body) {
+  if (!USE_LIVE_API) {
+    await wait(140);
+    return {
+      id: crypto.randomUUID(),
+      taskId,
+      authorId: FIXTURES.me.id,
+      authorUsername: FIXTURES.me.username,
+      authorAvatarUrl: null,
+      body,
+      createdAt: new Date().toISOString(),
+      updatedAt: null
+    };
+  }
+  return http(`/api/tasks/${taskId}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({ body })
+  });
+}
+
+/** REAL — PUT /api/tasks/{taskId}/comments/{commentId} { body } */
+export async function updateComment(taskId, commentId, body) {
+  if (!USE_LIVE_API) {
+    await wait(140);
+    return { id: commentId, taskId, body, updatedAt: new Date().toISOString() };
+  }
+  return http(`/api/tasks/${taskId}/comments/${commentId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ body })
+  });
+}
+
+/** REAL — DELETE /api/tasks/{taskId}/comments/{commentId} */
+export async function deleteComment(taskId, commentId) {
+  if (!USE_LIVE_API) { await wait(120); return null; }
+  return http(`/api/tasks/${taskId}/comments/${commentId}`, { method: 'DELETE' });
+}
+
+/* ── Notifications / Inbox (SSE) ────────────────────────────────────── */
+
+/** REAL — GET /api/notifications → { items: [...], unreadCount } */
+export async function listNotifications() {
+  if (!USE_LIVE_API) { await wait(120); return { items: [], unreadCount: 0 }; }
+  return http('/api/notifications');
+}
+
+/** REAL — PATCH /api/notifications/{id}/read */
+export async function markNotificationRead(id) {
+  if (!USE_LIVE_API) return null;
+  return http(`/api/notifications/${id}/read`, { method: 'PATCH' });
+}
+
+/** REAL — PATCH /api/notifications/{id}/unread */
+export async function markNotificationUnread(id) {
+  if (!USE_LIVE_API) return null;
+  return http(`/api/notifications/${id}/unread`, { method: 'PATCH' });
+}
+
+/** REAL — POST /api/notifications/read-all */
+export async function markAllNotificationsRead() {
+  if (!USE_LIVE_API) return null;
+  return http('/api/notifications/read-all', { method: 'POST' });
+}
+
+/** REAL — DELETE /api/notifications/{id} (archives the notification) */
+export async function archiveNotification(id) {
+  if (!USE_LIVE_API) return null;
+  return http(`/api/notifications/${id}`, { method: 'DELETE' });
+}
+
+/** REAL — GET /api/notifications/stream (text/event-stream) */
+export function subscribeNotifications(handlersOrCallback, signal) {
+  if (!USE_LIVE_API) return;
+  const onNotification = typeof handlersOrCallback === 'function'
+    ? handlersOrCallback
+    : handlersOrCallback?.onNotification;
+  const onCommentEvent = typeof handlersOrCallback === 'object'
+    ? handlersOrCallback?.onCommentEvent
+    : null;
+  openEventStream('/api/notifications/stream', {
+    signal,
+    onEvent: (eventName, data) => {
+      if (eventName === 'notification' && data && typeof data === 'object' && onNotification) {
+        onNotification(data);
+      } else if (eventName === 'task_comment' && data && typeof data === 'object' && onCommentEvent) {
+        onCommentEvent(data);
+      }
+    }
+  });
 }

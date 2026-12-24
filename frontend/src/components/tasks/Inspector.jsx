@@ -1,18 +1,19 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import * as api from '../../api/index.js';
 import QuickMenu from '../ui/QuickMenu.jsx';
 import {
-  LockIcon,
   CloseIcon,
   StatusIcon,
   PriorityIcon,
   ProjectCubeIcon,
   UserCircleIcon,
   TrashIcon,
-  CalendarIcon
+  CalendarIcon,
+  CommentIcon,
+  ActivityIcon
 } from '../Icon.jsx';
-import { fmtDate } from '../../lib/dates.js';
-import { isLead, roleClass, isSolo, initials } from '../../lib/roles.js';
+import { fmtDate, fmtDateTime, fmtRelativeTime } from '../../lib/dates.js';
+import { isLead, roleClass, initials } from '../../lib/roles.js';
 import {
   TASK_STATUSES,
   TASK_PRIORITIES,
@@ -49,7 +50,53 @@ function formatActivityText(item) {
     return ch.status ? `updated · ${statusMeta(ch.status).label}` : 'updated details';
   }
   if (act === 'TASK_DELETED') return 'deleted task';
+  if (act === 'TASK_COMMENT_DELETED') {
+    return ch.authorUsername ? `removed ${ch.authorUsername}’s comment` : 'removed a comment';
+  }
+  if (act === 'TASK_COMMENTED') return 'commented on this task';
   return act.replace(/_/g, ' ').toLowerCase();
+}
+
+/**
+ * Renders comment text with @mentions subtly highlighted when they match a project member.
+ */
+function renderCommentBody(body, members) {
+  if (!body) return null;
+  const knownTokens = new Set();
+  for (const m of members || []) {
+    if (m.username) {
+      knownTokens.add(m.username.trim().toLowerCase());
+      const first = m.username.trim().split(/\s+/)[0].toLowerCase();
+      if (first) knownTokens.add(first);
+    }
+    if (m.email) {
+      knownTokens.add(m.email.trim().toLowerCase());
+      const local = m.email.split('@')[0].trim().toLowerCase();
+      if (local) knownTokens.add(local);
+    }
+  }
+  const parts = body.split(/(@[A-Za-z0-9._-]+(?:\s[A-Za-z0-9._-]+)?)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('@')) {
+      const clean = part.slice(1).trim().toLowerCase();
+      const firstWord = clean.split(/\s+/)[0];
+      if (knownTokens.has(clean) || knownTokens.has(firstWord)) {
+        return <span key={idx} className="mention-chip">{part}</span>;
+      }
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function getActiveMention(value, cursorPos) {
+  const before = value.slice(0, cursorPos);
+  const match = before.match(/(?:^|[\s(])@([A-Za-z0-9._-]{0,30})$/);
+  if (!match) return null;
+  return {
+    query: match[1].toLowerCase(),
+    start: before.length - match[1].length - 1,
+    end: cursorPos
+  };
 }
 
 export default function Inspector({
@@ -57,6 +104,7 @@ export default function Inspector({
   project,
   me,
   conflict,
+  subscribeCommentEvents,
   onResolve,
   onClose,
   onQuickStatus,
@@ -75,6 +123,16 @@ export default function Inspector({
   const [details, setDetails] = useState(task.details || '');
   const [members, setMembers] = useState([]);
   const [activity, setActivity] = useState([]);
+  const [comments, setComments] = useState([]);
+  const [bottomTab, setBottomTab] = useState('comments');
+  const [commentBody, setCommentBody] = useState('');
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
+  const [mentionCtx, setMentionCtx] = useState(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const commentInputRef = useRef(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -84,29 +142,139 @@ export default function Inspector({
     setError(null);
   }, [task.id, task.version, task.title, task.details]);
 
+  useEffect(() => {
+    setCommentBody('');
+    setEditingCommentId(null);
+    setMentionCtx(null);
+  }, [task.id]);
+
   const docDirty = title !== (task.title || '') || details !== (task.details || '');
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape' && !docDirty) onClose();
+      if (e.key === 'Escape' && !docDirty && !mentionCtx) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, docDirty]);
+  }, [onClose, docDirty, mentionCtx]);
 
   useEffect(() => {
     if (!project?.id) return;
     let live = true;
     Promise.all([
       api.listMembers(project.id).catch(() => []),
-      api.listActivity(project.id).catch(() => [])
-    ]).then(([m, a]) => {
+      api.listActivity(project.id).catch(() => []),
+      api.listComments(task.id).catch(() => [])
+    ]).then(([m, a, c]) => {
       if (!live) return;
       setMembers(m || []);
       setActivity(a || []);
+      setComments(c || []);
     });
     return () => { live = false; };
-  }, [project?.id, task.version]);
+  }, [project?.id, task.id, task.version]);
+
+  // Live SSE comment updates for this task without requiring a refresh.
+  useEffect(() => {
+    if (!subscribeCommentEvents || !task.id) return;
+    return subscribeCommentEvents((evt) => {
+      if (!evt || evt.taskId !== task.id) return;
+      if (evt.action === 'CREATED' && evt.comment) {
+        setComments((prev) => (prev.some((c) => c.id === evt.comment.id) ? prev : [...prev, evt.comment]));
+      } else if (evt.action === 'UPDATED' && evt.comment) {
+        setComments((prev) => prev.map((c) => (c.id === evt.comment.id ? { ...c, ...evt.comment } : c)));
+      } else if (evt.action === 'DELETED' && evt.commentId) {
+        setComments((prev) => prev.filter((c) => c.id !== evt.commentId));
+        setEditingCommentId((curr) => (curr === evt.commentId ? null : curr));
+        if (project?.id) {
+          api.listActivity(project.id).then((a) => setActivity(a || [])).catch(() => {});
+        }
+      }
+    });
+  }, [subscribeCommentEvents, task.id, project?.id]);
+
+  // Keep relative timestamps fresh (5s while any item is under 1 minute old, otherwise 30s).
+  const hasRecentTimestamp = [...comments, ...activity].some((item) => {
+    if (!item?.createdAt) return false;
+    const ms = new Date(item.createdAt).getTime();
+    return !Number.isNaN(ms) && (now - ms) < 60_000;
+  });
+  useEffect(() => {
+    const intervalMs = hasRecentTimestamp ? 5000 : 30_000;
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [hasRecentTimestamp]);
+
+  const mentionMatches = mentionCtx
+    ? members.filter((m) => {
+      const q = mentionCtx.query;
+      if (!q) return true;
+      return m.username?.toLowerCase().includes(q) || m.email?.toLowerCase().includes(q);
+    }).slice(0, 6)
+    : [];
+
+  function insertMention(member) {
+    if (!mentionCtx) return;
+    const inserted = `@${member.username} `;
+    const nextValue = commentBody.slice(0, mentionCtx.start) + inserted + commentBody.slice(mentionCtx.end);
+    setCommentBody(nextValue);
+    setMentionCtx(null);
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      const el = commentInputRef.current;
+      if (el) {
+        const pos = mentionCtx.start + inserted.length;
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  async function submitComment(e) {
+    if (e) e.preventDefault();
+    const trimmed = commentBody.trim();
+    if (!trimmed) return;
+    setError(null);
+    setCommentBusy(true);
+    try {
+      const created = await api.createComment(task.id, trimmed);
+      setComments((prev) => [...prev, created]);
+      setCommentBody('');
+      setMentionCtx(null);
+    } catch (err) {
+      setError(err.detail || 'Could not post comment.');
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function saveEditedComment(commentId) {
+    const trimmed = editingCommentBody.trim();
+    if (!trimmed) return;
+    setError(null);
+    try {
+      const updated = await api.updateComment(task.id, commentId, trimmed);
+      setComments((prev) => prev.map((c) => (c.id === commentId ? { ...c, ...updated } : c)));
+      setEditingCommentId(null);
+      setEditingCommentBody('');
+    } catch (err) {
+      setError(err.detail || 'Could not update comment.');
+    }
+  }
+
+  async function removeComment(commentId) {
+    setError(null);
+    try {
+      const target = comments.find((c) => c.id === commentId);
+      await api.deleteComment(task.id, commentId);
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      if (target && target.authorId !== me?.id && project?.id) {
+        api.listActivity(project.id).then((a) => setActivity(a || [])).catch(() => {});
+      }
+    } catch (err) {
+      setError(err.detail || 'Could not delete comment.');
+    }
+  }
 
   async function saveDocument(e) {
     if (e) e.preventDefault();
@@ -189,6 +357,7 @@ export default function Inspector({
     ...members.map((m) => ({
       value: m.id,
       label: m.username,
+      sub: m.role === 'MANAGER' ? 'Manager' : undefined,
       icon: <span className="mini-avatar">{initials(m.username)}</span>,
       active: m.id === task.assigneeId
     }))
@@ -321,12 +490,7 @@ export default function Inspector({
 
           <span className="prop-label">Assignee</span>
           <div className="prop-value">
-            {isSolo(project) ? (
-              <span className="prop-static" title="Solo project — add a member to reassign">
-                <LockIcon />
-                <span>{currentAssignee ? currentAssignee.username : 'You'}</span>
-              </span>
-            ) : canEdit ? (
+            {canEdit ? (
               <QuickMenu
                 header="Assign to"
                 items={assigneeItems}
@@ -387,10 +551,190 @@ export default function Inspector({
         </div>
       </div>
 
-      {/* Activity */}
+      {/* Comments & Activity Tabs */}
       <div className="panel-sec">
-        <div className="pside-head">Activity</div>
-        {shownActivity.length === 0 ? (
+        <div className="insp-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={bottomTab === 'comments' ? 'true' : 'false'}
+            className={`insp-tab${bottomTab === 'comments' ? ' active' : ''}`}
+            onClick={() => setBottomTab('comments')}
+          >
+            <CommentIcon size={12} />
+            <span>Comments</span>
+            {comments.length > 0 && <span className="pill-tab-count">{comments.length}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={bottomTab === 'activity' ? 'true' : 'false'}
+            className={`insp-tab${bottomTab === 'activity' ? ' active' : ''}`}
+            onClick={() => setBottomTab('activity')}
+          >
+            <ActivityIcon size={12} />
+            <span>Activity</span>
+          </button>
+        </div>
+
+        {bottomTab === 'comments' ? (
+          <div className="comments-wrap">
+            {comments.length === 0 ? (
+              <p className="muted-copy" style={{ margin: '2px 0 12px', fontSize: '12.5px' }}>
+                No comments yet. Use <code>@</code> to mention a teammate.
+              </p>
+            ) : (
+              <div className="comment-list">
+                {comments.map((c) => {
+                  const isAuthor = c.authorId === me?.id;
+                  const canEditC = isAuthor;
+                  const canDelC = isAuthor || isLead(project?.role) || me?.role === 'ADMIN';
+                  const isEditing = editingCommentId === c.id;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`comment-item ${isAuthor ? 'mine' : 'other'}${isEditing ? ' editing' : ''}`}
+                    >
+                      <div className="comment-head">
+                        <span className="mini-avatar">{initials(c.authorUsername || '?')}</span>
+                        <b className="comment-author">{c.authorUsername || 'Member'}</b>
+                        <span className="comment-time" title={fmtDateTime(c.createdAt)}>
+                          {fmtRelativeTime(c.createdAt, now)}{c.updatedAt ? ' · edited' : ''}
+                        </span>
+                        {(canEditC || canDelC) && !isEditing && (
+                          <span className="comment-actions">
+                            {canEditC && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(c.id);
+                                  setEditingCommentBody(c.body);
+                                }}
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {canDelC && (
+                              <button type="button" className="danger" onClick={() => removeComment(c.id)}>
+                                Delete
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      {isEditing ? (
+                        <div className="comment-edit-box">
+                          <textarea
+                            value={editingCommentBody}
+                            onChange={(e) => setEditingCommentBody(e.target.value)}
+                            maxLength={4000}
+                            autoFocus
+                          />
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginTop: '6px' }}>
+                            <button
+                              type="button"
+                              className="btn-ghost-clean bordered"
+                              onClick={() => setEditingCommentId(null)}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-neutral"
+                              onClick={() => saveEditedComment(c.id)}
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="comment-body">{renderCommentBody(c.body, members)}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <form className="comment-composer" onSubmit={submitComment}>
+              {mentionCtx && mentionMatches.length > 0 && (
+                <div className="mention-menu" role="listbox" aria-label="Mention a project member">
+                  {mentionMatches.map((m, i) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="option"
+                      aria-selected={i === mentionIdx ? 'true' : 'false'}
+                      className={`mention-item${i === mentionIdx ? ' active' : ''}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        insertMention(m);
+                      }}
+                    >
+                      <span className="mini-avatar">{initials(m.username)}</span>
+                      <span className="mention-name">{m.username}</span>
+                      <span className="mention-email">{m.email}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <textarea
+                ref={commentInputRef}
+                value={commentBody}
+                maxLength={4000}
+                placeholder="Write a comment… (@ to mention)"
+                aria-label="New comment"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCommentBody(val);
+                  const ctx = getActiveMention(val, e.target.selectionStart ?? val.length);
+                  setMentionCtx(ctx);
+                  setMentionIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (mentionCtx && mentionMatches.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setMentionIdx((i) => (i + 1) % mentionMatches.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+                      return;
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      e.preventDefault();
+                      insertMention(mentionMatches[mentionIdx]);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMentionCtx(null);
+                      return;
+                    }
+                  }
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim()) {
+                    submitComment();
+                  }
+                }}
+              />
+              <div className="comment-composer-foot">
+                <span className="muted-copy" style={{ fontSize: '11px' }}>Ctrl+Enter to send</span>
+                <button
+                  type="submit"
+                  className="btn-neutral"
+                  disabled={!commentBody.trim() || commentBusy}
+                >
+                  {commentBusy ? 'Sending…' : 'Comment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : shownActivity.length === 0 ? (
           <p className="muted-copy" style={{ margin: 0 }}>No activity yet.</p>
         ) : (
           <ol className="timeline">
@@ -402,7 +746,9 @@ export default function Inspector({
                   <div className="timeline-copy">
                     <b>{actor ? actor.username : 'Member'}</b>{' '}
                     <span>{formatActivityText(item)}</span>
-                    <div className="timeline-time">{fmtDate(item.createdAt)}</div>
+                    <div className="timeline-time" title={fmtDateTime(item.createdAt)}>
+                      {fmtRelativeTime(item.createdAt, now)}
+                    </div>
                   </div>
                 </li>
               );
