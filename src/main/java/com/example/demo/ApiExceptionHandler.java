@@ -2,8 +2,10 @@ package com.example.demo;
 
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidOtpException;
+import com.example.demo.notifications.NotificationNotFoundException;
 import com.example.demo.project.exceptions.ProjectConflictException;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
+import com.example.demo.tasks.exceptions.CommentNotFoundException;
 import com.example.demo.tasks.exceptions.InvalidAssigneeException;
 import com.example.demo.tasks.exceptions.TaskConflictException;
 import com.example.demo.tasks.exceptions.TaskNotFoundException;
@@ -35,6 +37,24 @@ public class ApiExceptionHandler {
                 .addKeyValue("error", ex.getMessage())
                 .log();
         return problem(HttpStatus.NOT_FOUND, "Task not found", ex.getMessage());
+    }
+
+    @ExceptionHandler(CommentNotFoundException.class)
+    public ProblemDetail handle(CommentNotFoundException ex) {
+        log.atDebug()
+                .setMessage("comment not found")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.NOT_FOUND, "Comment not found", ex.getMessage());
+    }
+
+    @ExceptionHandler(NotificationNotFoundException.class)
+    public ProblemDetail handle(NotificationNotFoundException ex) {
+        log.atDebug()
+                .setMessage("notification not found")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.NOT_FOUND, "Notification not found", ex.getMessage());
     }
 
     @ExceptionHandler(ProjectNotFoundException.class)

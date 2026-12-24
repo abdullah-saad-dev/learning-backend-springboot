@@ -1,0 +1,62 @@
+package com.example.demo.notifications;
+
+import com.example.demo.auth.AppSecurityContext;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/notifications")
+public class NotificationController {
+
+    private final NotificationService notificationService;
+    private final NotificationSseBroker sseBroker;
+    private final AppSecurityContext securityContext;
+
+    public NotificationController(NotificationService notificationService,
+                                  NotificationSseBroker sseBroker,
+                                  AppSecurityContext securityContext) {
+        this.notificationService = notificationService;
+        this.sseBroker = sseBroker;
+        this.securityContext = securityContext;
+    }
+
+    @GetMapping
+    public InboxResponse getInbox() {
+        return notificationService.getInbox();
+    }
+
+    @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(HttpServletResponse response) {
+        // Prevent reverse proxies (e.g., Nginx) from buffering Server-Sent Events.
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache");
+        return sseBroker.subscribe(securityContext.getCurrentUserId());
+    }
+
+    @PatchMapping("/{id}/read")
+    public NotificationResponse markRead(@PathVariable("id") UUID id) {
+        return notificationService.markRead(id);
+    }
+
+    @PatchMapping("/{id}/unread")
+    public NotificationResponse markUnread(@PathVariable("id") UUID id) {
+        return notificationService.markUnread(id);
+    }
+
+    @PostMapping("/read-all")
+    public ResponseEntity<Void> markAllRead() {
+        notificationService.markAllRead();
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> archive(@PathVariable("id") UUID id) {
+        notificationService.archive(id);
+        return ResponseEntity.noContent().build();
+    }
+}
