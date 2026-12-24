@@ -19,6 +19,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -218,6 +219,34 @@ class ProjectApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.keyPrefix").value("NEWKEY"))
                 .andExpect(jsonPath("$.version").value(1));
+    }
+
+    @Test
+    void removingMemberUnassignsTheirTasks() throws Exception {
+        String projectId = createProject(ALICE, "Unassign On Remove");
+
+        mvc.perform(post("/api/projects/{id}/members", projectId).with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"%s","role":"MEMBER"}""".formatted(BOB)))
+                .andExpect(status().isOk());
+
+        MvcResult createdTask = mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Owned by Bob","status":"TODO","assigneeId":"%s"}"""
+                                .formatted(projectId, BOB)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.assigneeId").value(BOB.toString()))
+                .andReturn();
+        String taskId = JsonPath.read(createdTask.getResponse().getContentAsString(), "$.id");
+
+        mvc.perform(delete("/api/projects/{id}/members/{userId}", projectId, BOB).with(as(ALICE)))
+                .andExpect(status().isNoContent());
+
+        mvc.perform(get("/api/tasks/{id}", taskId).with(as(ALICE)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assigneeId").value(nullValue()));
     }
 
     private String createProject(UUID owner, String name) throws Exception {

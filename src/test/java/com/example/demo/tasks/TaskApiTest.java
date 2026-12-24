@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -649,6 +650,27 @@ class TaskApiTest {
 
         Set<Integer> expected = Set.of(1, 2, 3, 4, 5, 6, 7, 8);
         assertEquals(expected, new HashSet<>(numbers));
+    }
+
+    @Test
+    void createWithoutAssigneeLeavesTaskUnassigned() throws Exception {
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"unassigned-manager","status":"TODO"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.assigneeId").value(nullValue()));
+
+        jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MEMBER')",
+                ALICE_PROJECT, BOB);
+        mvc.perform(post("/api/tasks").with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"unassigned-member","status":"TODO"}"""
+                                .formatted(ALICE_PROJECT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.assigneeId").value(nullValue()));
     }
 
     // ---------- helpers ----------

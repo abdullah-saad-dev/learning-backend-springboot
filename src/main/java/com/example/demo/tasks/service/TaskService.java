@@ -171,9 +171,8 @@ public class TaskService {
     }
 
     /**
-     * null means unassigned. Otherwise the user must already belong to the project: checked
-     * here rather than trusted from the client, because assigning someone a task would
-     * otherwise let them read it without ever being let into the project.
+     * Resolves an optional task assignee: returns {@code null} when unassigned, or validates that
+     * the specified user is a member of the project.
      */
     private User resolveAssignee(UUID projectId, UUID assigneeId) {
         if (assigneeId == null) {
