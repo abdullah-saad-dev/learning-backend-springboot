@@ -1,4 +1,4 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.dto;
 
 import com.example.demo.tasks.dtos.TaskCommentResponse;
 

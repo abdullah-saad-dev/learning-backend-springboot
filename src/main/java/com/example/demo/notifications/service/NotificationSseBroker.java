@@ -1,4 +1,10 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.service;
+
+import com.example.demo.notifications.dto.NotificationReplayResult;
+import com.example.demo.notifications.dto.NotificationResponse;
+import com.example.demo.notifications.dto.TaskCommentEventPayload;
+import com.example.demo.notifications.events.NotificationPushEvent;
+import com.example.demo.notifications.events.TaskCommentPushEvent;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -181,16 +187,16 @@ public class NotificationSseBroker {
         }
     }
 
-    void remove(UUID userId, SseEmitter emitter) {
+    public void remove(UUID userId, SseEmitter emitter) {
         removeEmitter(userId, emitter);
     }
 
-    int activeConnectionCount(UUID userId) {
+    public int activeConnectionCount(UUID userId) {
         CopyOnWriteArrayList<SseEmitter> list = emittersByUser.get(userId);
         return list != null ? list.size() : 0;
     }
 
-    void closeAll() {
+    public void closeAll() {
         List<SseEmitter> toClose = new ArrayList<>();
         for (CopyOnWriteArrayList<SseEmitter> list : emittersByUser.values()) {
             toClose.addAll(list);

@@ -1,4 +1,4 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.enums;
 
 public enum NotificationType {
     TASK_ASSIGNED,

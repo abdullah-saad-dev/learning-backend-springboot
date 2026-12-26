@@ -2,6 +2,7 @@ package com.example.demo.notifications;
 
 import com.example.demo.MockMvcSecurity;
 import com.example.demo.PostgresTestContainer;
+import com.example.demo.notifications.service.NotificationSseBroker;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

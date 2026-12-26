@@ -1,4 +1,6 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.repository;
+
+import com.example.demo.notifications.entity.Notification;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;

@@ -2,7 +2,7 @@ package com.example.demo;
 
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidOtpException;
-import com.example.demo.notifications.NotificationNotFoundException;
+import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.project.exceptions.ProjectConflictException;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
 import com.example.demo.tasks.exceptions.CommentNotFoundException;

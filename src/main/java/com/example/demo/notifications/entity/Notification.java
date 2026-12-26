@@ -1,6 +1,7 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.entity;
 
 import com.example.demo.auth.entity.User;
+import com.example.demo.notifications.enums.NotificationType;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.UuidGenerator;

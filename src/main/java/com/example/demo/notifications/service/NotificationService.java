@@ -1,8 +1,16 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.service;
 
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.notifications.dto.InboxResponse;
+import com.example.demo.notifications.dto.NotificationReplayResult;
+import com.example.demo.notifications.dto.NotificationResponse;
+import com.example.demo.notifications.entity.Notification;
+import com.example.demo.notifications.enums.NotificationType;
+import com.example.demo.notifications.events.NotificationPushEvent;
+import com.example.demo.notifications.exceptions.NotificationNotFoundException;
+import com.example.demo.notifications.repository.NotificationRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;

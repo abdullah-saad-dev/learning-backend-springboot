@@ -1,6 +1,8 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.dto;
 
 import com.example.demo.auth.entity.User;
+import com.example.demo.notifications.entity.Notification;
+import com.example.demo.notifications.enums.NotificationType;
 
 import java.time.Instant;
 import java.util.List;

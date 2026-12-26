@@ -5,6 +5,7 @@ import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.enums.Role;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.notifications.service.NotificationEventListener;
 import com.example.demo.outbox.OutboxEvent;
 import com.example.demo.outbox.OutboxEventRepository;
 import com.example.demo.outbox.OutboxStatus;

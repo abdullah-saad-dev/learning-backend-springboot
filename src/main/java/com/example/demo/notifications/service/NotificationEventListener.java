@@ -1,4 +1,4 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.service;
 
 import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.entity.User;

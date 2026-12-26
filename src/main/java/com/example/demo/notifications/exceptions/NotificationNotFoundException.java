@@ -1,4 +1,4 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.exceptions;
 
 import java.util.UUID;
 

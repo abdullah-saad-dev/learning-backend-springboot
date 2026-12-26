@@ -1,6 +1,7 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.service;
 
 import com.example.demo.audit.AuditEvent;
+import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.enums.ProjectRole;

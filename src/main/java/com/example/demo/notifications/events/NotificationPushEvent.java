@@ -1,4 +1,7 @@
-package com.example.demo.notifications;
+package com.example.demo.notifications.events;
+
+import com.example.demo.notifications.dto.NotificationResponse;
+import com.example.demo.notifications.service.NotificationSseBroker;
 
 import java.util.UUID;
 
