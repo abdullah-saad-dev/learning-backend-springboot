@@ -1,6 +1,6 @@
 package com.example.demo.project;
 
-import com.example.demo.audit.AuditLogResponse;
+import com.example.demo.audit.ActivityPageResponse;
 import com.example.demo.audit.AuditLogService;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.project.dtos.*;
@@ -98,8 +98,11 @@ public class ProjectController {
     }
 
     @GetMapping("/{id}/activity")
-    public List<AuditLogResponse> getActivity(@PathVariable("id") UUID id) {
-        return auditLogService.getProjectActivity(id);
+    public ActivityPageResponse getActivity(
+            @PathVariable("id") UUID id,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "size", required = false) Integer size) {
+        return auditLogService.getProjectActivity(id, cursor, size);
     }
 
     private URI createUri(UUID id) {

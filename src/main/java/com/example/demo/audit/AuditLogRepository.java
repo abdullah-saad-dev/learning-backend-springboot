@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,4 +21,16 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, UUID> {
             order by a.createdAt desc, a.id desc
             """)
     List<AuditLog> findProjectActivity(@Param("projectId") UUID projectId, Pageable pageable);
+
+    @Query("""
+            select a from AuditLog a
+            where a.projectId = :projectId
+              and (a.createdAt < :cursorCreatedAt
+                   or (a.createdAt = :cursorCreatedAt and a.id < :cursorId))
+            order by a.createdAt desc, a.id desc
+            """)
+    List<AuditLog> findProjectActivityBefore(@Param("projectId") UUID projectId,
+                                             @Param("cursorCreatedAt") Instant cursorCreatedAt,
+                                             @Param("cursorId") UUID cursorId,
+                                             Pageable pageable);
 }

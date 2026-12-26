@@ -129,7 +129,7 @@ class NotificationApiTest {
     }
 
     @Test
-    void inboxSupportsPaginationUnreadOnlyFilterAndMaxSizeClamping() throws Exception {
+    void inboxSupportsCursorPaginationUnreadOnlyFilterAndMaxSizeClamping() throws Exception {
         // Assign Bob to a task -> TASK_ASSIGNED
         mvc.perform(post("/api/tasks").with(as(ALICE))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -146,41 +146,57 @@ class NotificationApiTest {
                                 {"role":"MANAGER"}"""))
                 .andExpect(status().isOk());
 
-        MvcResult page0 = mvc.perform(get("/api/notifications").with(as(BOB))
-                        .param("page", "0").param("size", "1"))
+        MvcResult firstPage = mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("size", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(1)))
-                .andExpect(jsonPath("$.page").value(0))
                 .andExpect(jsonPath("$.size").value(1))
-                .andExpect(jsonPath("$.totalElements").value(2))
-                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.nextCursor").isNotEmpty())
                 .andExpect(jsonPath("$.hasMore").value(true))
                 .andExpect(jsonPath("$.unreadCount").value(2))
                 .andReturn();
 
-        mvc.perform(get("/api/notifications").with(as(BOB))
-                        .param("page", "1").param("size", "1"))
+        String firstId = JsonPath.read(firstPage.getResponse().getContentAsString(), "$.items[0].id");
+        String cursor = JsonPath.read(firstPage.getResponse().getContentAsString(), "$.nextCursor");
+
+        // Inserting a brand-new notification mid-scroll must NOT duplicate or shift the cursor page!
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Concurrent insert","status":"TODO","assigneeId":"%s"}"""
+                                .formatted(PROJECT, BOB)))
+                .andExpect(status().isCreated());
+
+        MvcResult secondPage = mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("cursor", cursor).param("size", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(1)))
-                .andExpect(jsonPath("$.page").value(1))
-                .andExpect(jsonPath("$.hasMore").value(false));
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.nextCursor").doesNotExist())
+                .andReturn();
 
-        String firstId = JsonPath.read(page0.getResponse().getContentAsString(), "$.items[0].id");
+        String secondId = JsonPath.read(secondPage.getResponse().getContentAsString(), "$.items[0].id");
+        assertThat(secondId).isNotEqualTo(firstId);
+
         mvc.perform(patch("/api/notifications/{id}/read", firstId).with(as(BOB)))
                 .andExpect(status().isOk());
 
         mvc.perform(get("/api/notifications").with(as(BOB))
                         .param("unreadOnly", "true"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items", hasSize(1)))
-                .andExpect(jsonPath("$.totalElements").value(1))
-                .andExpect(jsonPath("$.unreadCount").value(1));
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.unreadCount").value(2));
 
         // Oversized requests are clamped to app.pagination.notifications.max-size (50).
         mvc.perform(get("/api/notifications").with(as(BOB))
                         .param("size", "500"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.size").value(50));
+
+        // Malformed cursor returns 400 ProblemDetail.
+        mvc.perform(get("/api/notifications").with(as(BOB))
+                        .param("cursor", "not-a-valid-cursor"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

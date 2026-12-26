@@ -4,6 +4,7 @@ import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.common.CursorCodec;
 import com.example.demo.notifications.dto.TaskCommentEventPayload;
 import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.events.TaskCommentPushEvent;
@@ -21,7 +22,6 @@ import com.example.demo.tasks.repository.TaskRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
@@ -80,25 +80,32 @@ public class TaskCommentService {
         this.clock = clock;
     }
 
-    public CommentPageResponse listPage(UUID taskId, int page, Integer size) {
+    public CommentPageResponse listPage(UUID taskId, String cursor, Integer size) {
         requireVisibleTask(taskId);
-        int safePage = Math.max(page, 0);
+        CursorCodec.Cursor decoded = CursorCodec.decode(cursor);
         int max = Math.max(maxPageSize, 1);
         int def = Math.min(Math.max(defaultPageSize, 1), max);
         int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
 
-        Page<TaskComment> result = commentRepository.findPageByTaskIdWithAuthor(
-                taskId, PageRequest.of(safePage, safeSize));
-        List<TaskComment> chronological = new ArrayList<>(result.getContent());
+        PageRequest pageable = PageRequest.of(0, safeSize + 1);
+        List<TaskComment> fetched = decoded != null
+                ? commentRepository.findOlderByTaskIdWithAuthor(taskId, decoded.createdAt(), decoded.id(), pageable)
+                : commentRepository.findLatestByTaskIdWithAuthor(taskId, pageable);
+
+        boolean hasMore = fetched.size() > safeSize;
+        List<TaskComment> slice = hasMore ? fetched.subList(0, safeSize) : fetched;
+        String nextCursor = hasMore && !slice.isEmpty()
+                ? CursorCodec.encode(slice.getLast().getCreatedAt(), slice.getLast().getId())
+                : null;
+
+        List<TaskComment> chronological = new ArrayList<>(slice);
         Collections.reverse(chronological);
 
         return new CommentPageResponse(
                 TaskCommentResponse.of(chronological),
-                result.getNumber(),
-                result.getSize(),
-                result.getTotalElements(),
-                result.getTotalPages(),
-                result.hasNext()
+                safeSize,
+                nextCursor,
+                hasMore
         );
     }
 

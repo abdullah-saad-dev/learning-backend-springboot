@@ -26,9 +26,9 @@ public class TaskCommentController {
     @GetMapping
     public CommentPageResponse list(
             @PathVariable("taskId") UUID taskId,
-            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "cursor", required = false) String cursor,
             @RequestParam(name = "size", required = false) Integer size) {
-        return commentService.listPage(taskId, page, size);
+        return commentService.listPage(taskId, cursor, size);
     }
 
     @PostMapping

@@ -163,7 +163,7 @@ class ProjectApiTest {
     }
 
     @Test
-    void activityEndpointReturnsRecordedProjectEvents() throws Exception {
+    void activityEndpointReturnsRecordedProjectEventsWithCursorPagination() throws Exception {
         String id = createProject(ALICE, "Audited");
 
         mvc.perform(post("/api/projects/{id}/members", id).with(as(ALICE))
@@ -172,11 +172,32 @@ class ProjectApiTest {
                                 {"userId":"%s","role":"MEMBER"}""".formatted(CHARLIE)))
                 .andExpect(status().isOk());
 
+        MvcResult page1 = mvc.perform(get("/api/projects/{id}/activity", id).with(as(ALICE))
+                        .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].action").value("MEMBER_ADDED"))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.nextCursor").isNotEmpty())
+                .andReturn();
+        String cursor = JsonPath.read(page1.getResponse().getContentAsString(), "$.nextCursor");
+
+        mvc.perform(get("/api/projects/{id}/activity", id).with(as(ALICE))
+                        .param("cursor", cursor).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].action").value("PROJECT_CREATED"))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
         mvc.perform(get("/api/projects/{id}/activity", id).with(as(ALICE)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(2)))
-                .andExpect(jsonPath("$[*].action", hasItem("PROJECT_CREATED")))
-                .andExpect(jsonPath("$[*].action", hasItem("MEMBER_ADDED")));
+                .andExpect(jsonPath("$.items", hasSize(2)))
+                .andExpect(jsonPath("$.items[*].action", hasItem("PROJECT_CREATED")))
+                .andExpect(jsonPath("$.items[*].action", hasItem("MEMBER_ADDED")));
+
+        mvc.perform(get("/api/projects/{id}/activity", id).with(as(ALICE))
+                        .param("cursor", "bad-cursor"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

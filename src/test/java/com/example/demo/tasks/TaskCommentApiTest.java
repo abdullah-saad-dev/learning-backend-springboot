@@ -94,7 +94,6 @@ class TaskCommentApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(1)))
                 .andExpect(jsonPath("$.items[0].id").value(commentId))
-                .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.hasMore").value(false));
 
         // Outsider receives 404 on every verb (no cross-tenant existence leak).
@@ -255,7 +254,7 @@ class TaskCommentApiTest {
     }
 
     @Test
-    void listCommentsPaginatesNewestPageFirstInChronologicalOrderAndClampsSize() throws Exception {
+    void listCommentsCursorPaginatesNewestChunkFirstInChronologicalOrderAndClampsSize() throws Exception {
         for (int i = 1; i <= 5; i++) {
             mvc.perform(post("/api/tasks/{taskId}/comments", taskId).with(as(BOB))
                             .contentType(MediaType.APPLICATION_JSON)
@@ -264,29 +263,38 @@ class TaskCommentApiTest {
                     .andExpect(status().isCreated());
         }
 
-        // Page 0 holds the newest 2 comments, returned oldest -> newest for chat display.
-        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
-                        .param("page", "0").param("size", "2"))
+        // First chunk holds the newest 2 comments, returned oldest -> newest for chat display.
+        MvcResult chunk1 = mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(2)))
                 .andExpect(jsonPath("$.items[0].body").value("c4"))
                 .andExpect(jsonPath("$.items[1].body").value("c5"))
-                .andExpect(jsonPath("$.page").value(0))
                 .andExpect(jsonPath("$.size").value(2))
-                .andExpect(jsonPath("$.totalElements").value(5))
-                .andExpect(jsonPath("$.totalPages").value(3))
-                .andExpect(jsonPath("$.hasMore").value(true));
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.nextCursor").isNotEmpty())
+                .andReturn();
+        String cursor1 = JsonPath.read(chunk1.getResponse().getContentAsString(), "$.nextCursor");
 
-        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
-                        .param("page", "1").param("size", "2"))
+        // Concurrent newer comment inserted mid-scroll must NOT duplicate c4 on next cursor fetch.
+        mvc.perform(post("/api/tasks/{taskId}/comments", taskId).with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"body":"c6"}"""))
+                .andExpect(status().isCreated());
+
+        MvcResult chunk2 = mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("cursor", cursor1).param("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(2)))
                 .andExpect(jsonPath("$.items[0].body").value("c2"))
                 .andExpect(jsonPath("$.items[1].body").value("c3"))
-                .andExpect(jsonPath("$.hasMore").value(true));
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andReturn();
+        String cursor2 = JsonPath.read(chunk2.getResponse().getContentAsString(), "$.nextCursor");
 
         mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
-                        .param("page", "2").param("size", "2"))
+                        .param("cursor", cursor2).param("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(1)))
                 .andExpect(jsonPath("$.items[0].body").value("c1"))
@@ -297,6 +305,11 @@ class TaskCommentApiTest {
                         .param("size", "500"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.size").value(50));
+
+        // Invalid cursor -> 400.
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("cursor", "invalid!!!"))
+                .andExpect(status().isBadRequest());
     }
 
     private static RequestPostProcessor as(UUID userId) {

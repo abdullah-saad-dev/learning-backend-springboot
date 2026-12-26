@@ -3,6 +3,7 @@ package com.example.demo.notifications.service;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.common.CursorCodec;
 import com.example.demo.notifications.dto.InboxResponse;
 import com.example.demo.notifications.dto.NotificationReplayResult;
 import com.example.demo.notifications.dto.NotificationResponse;
@@ -13,7 +14,6 @@ import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.notifications.repository.NotificationRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -121,29 +121,40 @@ public class NotificationService {
     }
 
     public InboxResponse getInbox() {
-        return getInbox(0, null, false);
+        return getInbox(null, null, false);
     }
 
-    public InboxResponse getInbox(int page, Integer size, boolean unreadOnly) {
+    public InboxResponse getInbox(String cursor, Integer size, boolean unreadOnly) {
         UUID userId = securityContext.getCurrentUserId();
-        int safePage = Math.max(page, 0);
+        CursorCodec.Cursor decoded = CursorCodec.decode(cursor);
         int max = Math.max(maxPageSize, 1);
         int def = Math.min(Math.max(defaultPageSize, 1), max);
         int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
 
-        PageRequest pageable = PageRequest.of(safePage, safeSize);
-        Page<Notification> pageResult = unreadOnly
-                ? notificationRepository.findUnreadInbox(userId, pageable)
-                : notificationRepository.findInbox(userId, pageable);
+        PageRequest pageable = PageRequest.of(0, safeSize + 1);
+        List<Notification> fetched;
+        if (unreadOnly) {
+            fetched = decoded != null
+                    ? notificationRepository.findUnreadInboxBefore(userId, decoded.createdAt(), decoded.id(), pageable)
+                    : notificationRepository.findUnreadInbox(userId, pageable);
+        } else {
+            fetched = decoded != null
+                    ? notificationRepository.findInboxBefore(userId, decoded.createdAt(), decoded.id(), pageable)
+                    : notificationRepository.findInbox(userId, pageable);
+        }
+
+        boolean hasMore = fetched.size() > safeSize;
+        List<Notification> items = hasMore ? fetched.subList(0, safeSize) : fetched;
+        String nextCursor = hasMore && !items.isEmpty()
+                ? CursorCodec.encode(items.getLast().getCreatedAt(), items.getLast().getId())
+                : null;
         long unreadCount = notificationRepository.countByRecipientIdAndReadAtIsNullAndArchivedAtIsNull(userId);
         return new InboxResponse(
-                NotificationResponse.of(pageResult.getContent()),
+                NotificationResponse.of(items),
                 unreadCount,
-                pageResult.getNumber(),
-                pageResult.getSize(),
-                pageResult.getTotalElements(),
-                pageResult.getTotalPages(),
-                pageResult.hasNext()
+                safeSize,
+                nextCursor,
+                hasMore
         );
     }
 

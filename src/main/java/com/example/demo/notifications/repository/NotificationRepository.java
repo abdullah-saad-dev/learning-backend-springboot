@@ -1,8 +1,6 @@
 package com.example.demo.notifications.repository;
 
 import com.example.demo.notifications.entity.Notification;
-
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -16,39 +14,53 @@ import java.util.UUID;
 
 public interface NotificationRepository extends JpaRepository<Notification, UUID> {
 
-    @Query(
-        value = """
-            select n from Notification n
-            left join fetch n.actor
-            where n.recipientId = :recipientId
-              and n.archivedAt is null
-            order by n.createdAt desc, n.id desc
-        """,
-        countQuery = """
-            select count(n) from Notification n
-            where n.recipientId = :recipientId
-              and n.archivedAt is null
-        """
-    )
-    Page<Notification> findInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
+    @Query("""
+        select n from Notification n
+        left join fetch n.actor
+        where n.recipientId = :recipientId
+          and n.archivedAt is null
+        order by n.createdAt desc, n.id desc
+    """)
+    List<Notification> findInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
 
-    @Query(
-        value = """
-            select n from Notification n
-            left join fetch n.actor
-            where n.recipientId = :recipientId
-              and n.archivedAt is null
-              and n.readAt is null
-            order by n.createdAt desc, n.id desc
-        """,
-        countQuery = """
-            select count(n) from Notification n
-            where n.recipientId = :recipientId
-              and n.archivedAt is null
-              and n.readAt is null
-        """
-    )
-    Page<Notification> findUnreadInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
+    @Query("""
+        select n from Notification n
+        left join fetch n.actor
+        where n.recipientId = :recipientId
+          and n.archivedAt is null
+          and (n.createdAt < :cursorCreatedAt
+               or (n.createdAt = :cursorCreatedAt and n.id < :cursorId))
+        order by n.createdAt desc, n.id desc
+    """)
+    List<Notification> findInboxBefore(@Param("recipientId") UUID recipientId,
+                                       @Param("cursorCreatedAt") Instant cursorCreatedAt,
+                                       @Param("cursorId") UUID cursorId,
+                                       Pageable pageable);
+
+    @Query("""
+        select n from Notification n
+        left join fetch n.actor
+        where n.recipientId = :recipientId
+          and n.archivedAt is null
+          and n.readAt is null
+        order by n.createdAt desc, n.id desc
+    """)
+    List<Notification> findUnreadInbox(@Param("recipientId") UUID recipientId, Pageable pageable);
+
+    @Query("""
+        select n from Notification n
+        left join fetch n.actor
+        where n.recipientId = :recipientId
+          and n.archivedAt is null
+          and n.readAt is null
+          and (n.createdAt < :cursorCreatedAt
+               or (n.createdAt = :cursorCreatedAt and n.id < :cursorId))
+        order by n.createdAt desc, n.id desc
+    """)
+    List<Notification> findUnreadInboxBefore(@Param("recipientId") UUID recipientId,
+                                             @Param("cursorCreatedAt") Instant cursorCreatedAt,
+                                             @Param("cursorId") UUID cursorId,
+                                             Pageable pageable);
 
     long countByRecipientIdAndReadAtIsNullAndArchivedAtIsNull(UUID recipientId);
 
