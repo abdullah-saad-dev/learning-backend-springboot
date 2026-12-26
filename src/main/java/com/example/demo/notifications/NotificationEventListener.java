@@ -3,18 +3,21 @@ package com.example.demo.notifications;
 import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.outbox.OutboxEvent;
+import com.example.demo.outbox.OutboxEventRepository;
+import com.example.demo.outbox.OutboxStatus;
 import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.enums.ProjectRole;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.scheduling.annotation.Async;
+import org.slf4j.MDC;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -23,40 +26,44 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Asynchronous event listener that sends email notifications after a database transaction commits:
+ * Synchronous event listener that enqueues email notifications into the PostgreSQL
+ * {@code outbox_events} table inside the caller's database transaction:
  * <ul>
  *   <li>When a user is assigned to a task ({@code TASK_CREATED} or {@code TASK_UPDATED} with a new assignee)</li>
  *   <li>When a user becomes a {@code MANAGER} of a project ({@code PROJECT_CREATED}, {@code MEMBER_ADDED}, or {@code MEMBER_ROLE_CHANGED})</li>
  * </ul>
- * Bound to {@link TransactionPhase#AFTER_COMMIT} and {@link Async} so slow SMTP I/O never blocks HTTP requests
- * and rolled-back transactions never trigger emails.
+ * Because rows are written atomically with the domain mutation, rolled-back transactions never
+ * send emails and committed mutations survive crashes or SMTP outages for retry by
+ * {@link com.example.demo.outbox.OutboxRelayService}.
  */
 @Slf4j
 @Component
 public class NotificationEventListener {
 
+    private static final String EMAIL_EVENT_TYPE = "EMAIL_NOTIFICATION";
+
     private final UserRepository userRepository;
     private final ProjectRepository projectRepository;
-    private final JavaMailSender mailSender;
-    private final String mailFrom;
+    private final OutboxEventRepository outboxEventRepository;
+    private final Clock clock;
 
     public NotificationEventListener(
             UserRepository userRepository,
             ProjectRepository projectRepository,
-            JavaMailSender mailSender,
-            @Value("${app.mail.from:no-reply@managable.local}") String mailFrom
+            OutboxEventRepository outboxEventRepository,
+            Clock clock
     ) {
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
-        this.mailSender = mailSender;
-        this.mailFrom = mailFrom;
+        this.outboxEventRepository = outboxEventRepository;
+        this.clock = clock;
     }
 
     /**
-     * Dispatches asynchronous email notifications after a task or project mutation commits.
+     * Enqueues durable email notification jobs inside the active transaction.
      */
-    @Async
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @EventListener
+    @Transactional
     public void onAuditEvent(AuditEvent event) {
         if (event == null || event.action() == null) {
             return;
@@ -64,8 +71,8 @@ public class NotificationEventListener {
         Map<String, Object> changes = event.changes() != null ? event.changes() : Map.of();
 
         switch (event.action()) {
-            case "TASK_CREATED" -> handleTaskAssigned(changes, false);
-            case "TASK_UPDATED" -> handleTaskAssigned(changes, true);
+            case "TASK_CREATED" -> handleTaskAssigned(event, changes, false);
+            case "TASK_UPDATED" -> handleTaskAssigned(event, changes, true);
             case "PROJECT_CREATED" -> handleProjectCreated(event, changes);
             case "MEMBER_ADDED" -> handleProjectManagerAdded(event, changes, false);
             case "MEMBER_ROLE_CHANGED" -> handleProjectManagerAdded(event, changes, true);
@@ -75,9 +82,9 @@ public class NotificationEventListener {
     }
 
     /**
-     * Sends a task-assignment email when a task is created with an assignee or updated with a new assignee.
+     * Enqueues a task-assignment email when a task is created with an assignee or updated with a new assignee.
      */
-    private void handleTaskAssigned(Map<String, Object> changes, boolean isUpdate) {
+    private void handleTaskAssigned(AuditEvent event, Map<String, Object> changes, boolean isUpdate) {
         String assigneeIdStr = asString(changes.get("assigneeId"));
         if (assigneeIdStr == null || assigneeIdStr.isBlank()) {
             return;
@@ -118,11 +125,11 @@ public class NotificationEventListener {
         }
         body.append("\nOpen Managable to view the details and track your progress.\n");
 
-        sendEmail(assignee.getEmail(), subject, body.toString(), "task_assigned");
+        enqueueEmail(event.entityType(), event.entityId(), assignee.getEmail(), subject, body.toString(), "task_assigned");
     }
 
     /**
-     * Notifies all initial project managers when a new project is created.
+     * Enqueues one notification email per initial project manager when a new project is created.
      */
     private void handleProjectCreated(AuditEvent event, Map<String, Object> changes) {
         String projectName = Optional.ofNullable(asString(changes.get("name")))
@@ -140,19 +147,19 @@ public class NotificationEventListener {
             }
             if (!managerIds.isEmpty()) {
                 userRepository.findAllById(managerIds)
-                        .forEach(manager -> sendProjectManagerEmail(manager, resolvedName));
+                        .forEach(manager -> enqueueProjectManagerEmail(event, manager, resolvedName));
             }
             return;
         }
 
         if (event.actorId() != null) {
             userRepository.findById(event.actorId())
-                    .ifPresent(manager -> sendProjectManagerEmail(manager, resolvedName));
+                    .ifPresent(manager -> enqueueProjectManagerEmail(event, manager, resolvedName));
         }
     }
 
     /**
-     * Sends a notification email when a user is added to a project as {@code MANAGER}
+     * Enqueues a notification email when a user is added to a project as {@code MANAGER}
      * or promoted from {@code MEMBER} to {@code MANAGER}.
      */
     private void handleProjectManagerAdded(AuditEvent event, Map<String, Object> changes, boolean isRoleChange) {
@@ -178,13 +185,13 @@ public class NotificationEventListener {
         }
 
         String projectName = Optional.ofNullable(resolveProjectName(event.entityId())).orElse("your project");
-        sendProjectManagerEmail(userOpt.get(), projectName);
+        enqueueProjectManagerEmail(event, userOpt.get(), projectName);
     }
 
     /**
-     * Formats and dispatches the project-manager assignment email for a given user and project.
+     * Formats and persists a project-manager assignment email job for a given user and project.
      */
-    private void sendProjectManagerEmail(User manager, String projectName) {
+    private void enqueueProjectManagerEmail(AuditEvent event, User manager, String projectName) {
         String subject = "Managable: You are now a manager of " + projectName;
         String body = """
                 Hello %s,
@@ -194,34 +201,46 @@ public class NotificationEventListener {
                 As a project manager, you can plan tasks, assign work to members, manage roles, and update project settings.
                 """.formatted(manager.getUsername(), projectName);
 
-        sendEmail(manager.getEmail(), subject, body, "project_manager_assigned");
+        enqueueEmail(event.entityType(), event.entityId(), manager.getEmail(), subject, body, "project_manager_assigned");
     }
 
     /**
-     * Sends a plain-text email via {@link JavaMailSender}, logging any SMTP transport failure
-     * as a warning so background notification errors never disrupt application flow.
+     * Inserts a pending email delivery job into {@code outbox_events} within the current transaction.
      */
-    private void sendEmail(String recipientEmail, String subject, String body, String notificationType) {
-        try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(mailFrom);
-            message.setTo(recipientEmail);
-            message.setSubject(subject);
-            message.setText(body);
-            mailSender.send(message);
-            log.atInfo()
-                    .setMessage("notification email sent")
-                    .addKeyValue("type", notificationType)
-                    .addKeyValue("email", recipientEmail)
-                    .log();
-        } catch (Exception ex) {
-            log.atWarn()
-                    .setMessage("failed to send notification email")
-                    .addKeyValue("type", notificationType)
-                    .addKeyValue("email", recipientEmail)
-                    .setCause(ex)
-                    .log();
+    private void enqueueEmail(String aggregateType,
+                              UUID aggregateId,
+                              String recipientEmail,
+                              String subject,
+                              String body,
+                              String notificationType) {
+        if (recipientEmail == null || recipientEmail.isBlank() || aggregateId == null) {
+            return;
         }
+        Instant now = clock.instant();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("to", recipientEmail);
+        payload.put("subject", subject);
+        payload.put("body", body);
+        payload.put("notificationType", notificationType);
+
+        outboxEventRepository.save(OutboxEvent.builder()
+                .aggregateType(aggregateType != null ? aggregateType : "UNKNOWN")
+                .aggregateId(aggregateId)
+                .eventType(EMAIL_EVENT_TYPE)
+                .payload(payload)
+                .status(OutboxStatus.PENDING)
+                .attempts(0)
+                .nextAttemptAt(now)
+                .requestId(MDC.get("requestId"))
+                .createdAt(now)
+                .build());
+
+        log.atDebug()
+                .setMessage("notification email enqueued in outbox")
+                .addKeyValue("type", notificationType)
+                .addKeyValue("email", recipientEmail)
+                .addKeyValue("aggregateId", aggregateId)
+                .log();
     }
 
     /**

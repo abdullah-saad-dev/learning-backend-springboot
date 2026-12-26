@@ -1,0 +1,293 @@
+package com.example.demo.outbox;
+
+import com.example.demo.PostgresTestContainer;
+import com.example.demo.auth.repository.EmailVerificationOtpRepository;
+import com.example.demo.auth.repository.RefreshTokenRepository;
+import com.example.demo.auth.service.SweepingService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.MailSendException;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(properties = "app.outbox.relay-enabled=false")
+@Import(PostgresTestContainer.class)
+class OutboxRelayServiceTest {
+
+    private static final Instant START_TIME = Instant.parse("2026-12-26T12:00:00Z");
+
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+    @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+    @Autowired
+    private EmailVerificationOtpRepository otpRepository;
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    @Qualifier("emailTaskExecutor")
+    private ThreadPoolTaskExecutor emailTaskExecutor;
+
+    private MutableClock clock;
+    private List<SimpleMailMessage> sentMessages;
+    private RuntimeException nextMailError;
+    private OutboxRelayService relay;
+
+    @BeforeEach
+    void setUp() {
+        jdbc.execute("truncate table outbox_events, refresh_tokens, email_verification_otps cascade");
+        clock = new MutableClock(START_TIME);
+        sentMessages = new ArrayList<>();
+        nextMailError = null;
+        relay = newRelay(Runnable::run);
+    }
+
+    @Test
+    void happyPathMarksEventSentAndSendsEmailOnce() {
+        OutboxEvent saved = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
+
+        int claimed = relay.pollAndDispatch();
+
+        assertThat(claimed).isEqualTo(1);
+        assertThat(sentMessages).hasSize(1);
+        assertThat(sentMessages.getFirst().getTo()).containsExactly("alice@example.com");
+        assertThat(sentMessages.getFirst().getFrom()).isEqualTo("no-reply@managable.local");
+        assertThat(sentMessages.getFirst().getSubject()).isEqualTo("Task assigned");
+
+        OutboxEvent updated = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(updated.getStatus()).isEqualTo(OutboxStatus.SENT);
+        assertThat(updated.getProcessedAt()).isEqualTo(START_TIME);
+        assertThat(updated.getLastError()).isNull();
+    }
+
+    @Test
+    void transientFailuresBackoffAndEventuallyMarkFailed() {
+        OutboxEvent saved = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
+        nextMailError = new MailSendException("SMTP temporarily unavailable");
+
+        // Attempt 1 fails -> backoff +30s
+        relay.pollAndDispatch();
+        OutboxEvent after1 = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(after1.getStatus()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(after1.getAttempts()).isEqualTo(1);
+        assertThat(after1.getNextAttemptAt()).isEqualTo(START_TIME.plusSeconds(30));
+        assertThat(after1.getLastError()).contains("MailSendException");
+        assertThat(after1.getProcessedAt()).isNull();
+
+        // Too early: should not be claimed yet
+        assertThat(relay.pollAndDispatch()).isZero();
+
+        // Attempt 2 fails -> backoff +120s
+        clock.set(START_TIME.plusSeconds(30));
+        relay.pollAndDispatch();
+        OutboxEvent after2 = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(after2.getStatus()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(after2.getAttempts()).isEqualTo(2);
+        assertThat(after2.getNextAttemptAt()).isEqualTo(clock.instant().plusSeconds(120));
+
+        // Fast-forward through remaining attempts 3, 4, 5, 6 (max-attempts = 6)
+        long[] expectedDelaysAfterAttempt = {600, 1800, 7200};
+        for (long expectedDelay : expectedDelaysAfterAttempt) {
+            OutboxEvent curr = outboxEventRepository.findById(saved.getId()).orElseThrow();
+            clock.set(curr.getNextAttemptAt());
+            relay.pollAndDispatch();
+            OutboxEvent next = outboxEventRepository.findById(saved.getId()).orElseThrow();
+            assertThat(next.getStatus()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(next.getNextAttemptAt()).isEqualTo(clock.instant().plusSeconds(expectedDelay));
+        }
+
+        // Attempt 6 exhausts maxAttempts -> FAILED
+        OutboxEvent beforeFinal = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        clock.set(beforeFinal.getNextAttemptAt());
+        relay.pollAndDispatch();
+
+        OutboxEvent finalState = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(finalState.getStatus()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(finalState.getAttempts()).isEqualTo(6);
+        assertThat(finalState.getProcessedAt()).isEqualTo(clock.instant());
+        assertThat(finalState.getLastError()).contains("SMTP temporarily unavailable");
+
+        // No longer claimed
+        clock.set(clock.instant().plus(Duration.ofHours(5)));
+        assertThat(relay.pollAndDispatch()).isZero();
+    }
+
+    @Test
+    void recoversExpiredProcessingLeaseBackToPending() {
+        OutboxEvent stuck = insertEvent(OutboxStatus.PROCESSING, 1, START_TIME.minusSeconds(10), null);
+        OutboxEvent active = insertEvent(OutboxStatus.PROCESSING, 0, START_TIME.plusSeconds(120), null);
+
+        int recovered = relay.recoverStuckProcessing();
+
+        assertThat(recovered).isEqualTo(1);
+        assertThat(outboxEventRepository.findById(stuck.getId()).orElseThrow().getStatus())
+                .isEqualTo(OutboxStatus.PENDING);
+        assertThat(outboxEventRepository.findById(active.getId()).orElseThrow().getStatus())
+                .isEqualTo(OutboxStatus.PROCESSING);
+    }
+
+    @Test
+    void rejectedExecutionReleasesRowBackToPendingWithoutIncrementingAttempts() {
+        OutboxEvent saved = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
+        OutboxRelayService rejectingRelay = newRelay(task -> {
+            throw new RejectedExecutionException("queue full");
+        });
+
+        int claimed = rejectingRelay.pollAndDispatch();
+
+        assertThat(claimed).isEqualTo(1);
+        OutboxEvent reloaded = outboxEventRepository.findById(saved.getId()).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(reloaded.getAttempts()).isZero();
+        assertThat(reloaded.getNextAttemptAt()).isEqualTo(START_TIME);
+        assertThat(sentMessages).isEmpty();
+    }
+
+    @Test
+    void sweepingServicePurgesSentAfter24hAndFailedAfter7d() {
+        OutboxEvent oldSent = insertEvent(OutboxStatus.SENT, 0, START_TIME, START_TIME.minus(Duration.ofHours(25)));
+        OutboxEvent freshSent = insertEvent(OutboxStatus.SENT, 0, START_TIME, START_TIME.minus(Duration.ofHours(12)));
+        OutboxEvent oldFailed = insertEvent(OutboxStatus.FAILED, 6, START_TIME, START_TIME.minus(Duration.ofDays(8)));
+        OutboxEvent recentFailed = insertEvent(OutboxStatus.FAILED, 6, START_TIME, START_TIME.minus(Duration.ofDays(3)));
+        OutboxEvent pending = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
+
+        SweepingService sweepingService = new SweepingService(
+                refreshTokenRepository,
+                otpRepository,
+                outboxEventRepository,
+                jdbc,
+                clock,
+                Duration.ofHours(24),
+                Duration.ofDays(7)
+        );
+        transactionTemplate.executeWithoutResult(status -> sweepingService.sweep());
+
+        assertThat(outboxEventRepository.findById(oldSent.getId())).isEmpty();
+        assertThat(outboxEventRepository.findById(oldFailed.getId())).isEmpty();
+        assertThat(outboxEventRepository.findById(freshSent.getId())).isPresent();
+        assertThat(outboxEventRepository.findById(recentFailed.getId())).isPresent();
+        assertThat(outboxEventRepository.findById(pending.getId())).isPresent();
+    }
+
+    @Test
+    void emailTaskExecutorIsBoundedAndPropagatesMdc() throws InterruptedException {
+        assertThat(emailTaskExecutor.getCorePoolSize()).isEqualTo(2);
+        assertThat(emailTaskExecutor.getMaxPoolSize()).isEqualTo(4);
+        assertThat(emailTaskExecutor.getQueueCapacity()).isEqualTo(100);
+
+        AtomicReference<String> workerRequestId = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        MDC.put("requestId", "req-mdc-42");
+        try {
+            emailTaskExecutor.execute(() -> {
+                workerRequestId.set(MDC.get("requestId"));
+                latch.countDown();
+            });
+        } finally {
+            MDC.clear();
+        }
+
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(workerRequestId.get()).isEqualTo("req-mdc-42");
+    }
+
+    private OutboxRelayService newRelay(Executor executor) {
+        JavaMailSender fakeSender = new JavaMailSenderImpl() {
+            @Override
+            public void send(SimpleMailMessage simpleMessage) {
+                if (nextMailError != null) {
+                    throw nextMailError;
+                }
+                sentMessages.add(simpleMessage);
+            }
+        };
+        return new OutboxRelayService(
+                outboxEventRepository,
+                fakeSender,
+                transactionTemplate,
+                executor,
+                clock,
+                "no-reply@managable.local",
+                true,
+                20,
+                6,
+                "30,120,600,1800,7200",
+                300
+        );
+    }
+
+    private OutboxEvent insertEvent(OutboxStatus status, int attempts, Instant nextAttemptAt, Instant processedAt) {
+        return outboxEventRepository.saveAndFlush(OutboxEvent.builder()
+                .aggregateType("TASK")
+                .aggregateId(UUID.randomUUID())
+                .eventType("EMAIL_NOTIFICATION")
+                .payload(Map.of(
+                        "to", "alice@example.com",
+                        "subject", "Task assigned",
+                        "body", "You have a new task.",
+                        "notificationType", "task_assigned"
+                ))
+                .status(status)
+                .attempts(attempts)
+                .nextAttemptAt(nextAttemptAt)
+                .requestId("req-outbox")
+                .createdAt(START_TIME)
+                .processedAt(processedAt)
+                .build());
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+
+        private MutableClock(Instant initial) {
+            this.current = initial;
+        }
+
+        void set(Instant next) {
+            this.current = next;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
+    }
+}
