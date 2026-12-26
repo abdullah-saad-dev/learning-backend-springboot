@@ -6,6 +6,9 @@ import com.example.demo.notifications.dto.TaskCommentEventPayload;
 import com.example.demo.notifications.events.NotificationPushEvent;
 import com.example.demo.notifications.events.TaskCommentPushEvent;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -38,6 +41,34 @@ public class NotificationSseBroker {
     private int maxConnectionsPerUser = 3;
 
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> emittersByUser = new ConcurrentHashMap<>();
+    private final Counter evictedCounter;
+    private final Counter sendErrorCounter;
+    private final Counter replayDeliveredCounter;
+    private final Counter replayResyncCounter;
+
+    public NotificationSseBroker(MeterRegistry meterRegistry) {
+        Gauge.builder("sse.emitters.active", emittersByUser,
+                        map -> map.values().stream().mapToInt(List::size).sum())
+                .description("Current number of open SSE notification streams")
+                .register(meterRegistry);
+        Gauge.builder("sse.emitters.users.active", emittersByUser, Map::size)
+                .description("Current number of distinct users with active SSE streams")
+                .register(meterRegistry);
+        this.evictedCounter = Counter.builder("sse.emitters.evicted")
+                .description("SSE streams evicted due to per-user connection cap")
+                .register(meterRegistry);
+        this.sendErrorCounter = Counter.builder("sse.emitters.send.errors")
+                .description("Failed SSE sends that dropped a disconnected emitter")
+                .register(meterRegistry);
+        this.replayDeliveredCounter = Counter.builder("sse.replays")
+                .tag("outcome", "replayed")
+                .description("SSE reconnects that replayed missed notifications")
+                .register(meterRegistry);
+        this.replayResyncCounter = Counter.builder("sse.replays")
+                .tag("outcome", "resync")
+                .description("SSE reconnects that required a full client resync")
+                .register(meterRegistry);
+    }
 
     public SseEmitter subscribe(UUID userId) {
         SseEmitter emitter = new SseEmitter(emitterTimeoutMs);
@@ -65,6 +96,7 @@ public class NotificationSseBroker {
         try {
             emitter.send(SseEmitter.event().name("connected").data("ok"));
         } catch (IOException | IllegalStateException ex) {
+            sendErrorCounter.increment();
             removeEmitter(userId, emitter);
         }
         return emitter;
@@ -81,6 +113,7 @@ public class NotificationSseBroker {
         }
         try {
             if (replay.resyncRequired()) {
+                replayResyncCounter.increment();
                 emitter.send(SseEmitter.event()
                         .name("resync")
                         .data(Map.of("reason", replay.resyncReason() != null ? replay.resyncReason() : "resync_required")));
@@ -92,7 +125,11 @@ public class NotificationSseBroker {
                         .name("notification")
                         .data(payload));
             }
+            if (!replay.notifications().isEmpty()) {
+                replayDeliveredCounter.increment();
+            }
         } catch (IOException | IllegalStateException ex) {
+            sendErrorCounter.increment();
             log.atDebug()
                     .setMessage("removing disconnected sse emitter during replay")
                     .addKeyValue("recipientId", userId)
@@ -102,6 +139,7 @@ public class NotificationSseBroker {
     }
 
     private void evictEmitter(UUID userId, SseEmitter old) {
+        evictedCounter.increment();
         try {
             old.send(SseEmitter.event()
                     .name("replaced")
@@ -137,6 +175,7 @@ public class NotificationSseBroker {
                         .name("notification")
                         .data(payload));
             } catch (IOException | IllegalStateException ex) {
+                sendErrorCounter.increment();
                 log.atDebug()
                         .setMessage("removing disconnected sse emitter")
                         .addKeyValue("recipientId", event.recipientId())
@@ -163,6 +202,7 @@ public class NotificationSseBroker {
                             .name("task_comment")
                             .data(payload));
                 } catch (IOException | IllegalStateException ex) {
+                    sendErrorCounter.increment();
                     log.atDebug()
                             .setMessage("removing disconnected sse emitter")
                             .addKeyValue("recipientId", recipientId)
@@ -181,6 +221,7 @@ public class NotificationSseBroker {
                 try {
                     emitter.send(SseEmitter.event().comment("heartbeat"));
                 } catch (IOException | IllegalStateException ex) {
+                    sendErrorCounter.increment();
                     removeEmitter(userId, emitter);
                 }
             }

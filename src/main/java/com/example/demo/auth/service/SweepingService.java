@@ -6,6 +6,8 @@ import com.example.demo.auth.repository.RefreshTokenRepository;
 import com.example.demo.notifications.repository.NotificationRepository;
 import com.example.demo.outbox.OutboxEventRepository;
 import com.example.demo.outbox.OutboxStatus;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,6 +41,12 @@ public class SweepingService {
     private final Duration failedRetention;
     private final Duration archivedNotificationsRetention;
     private final Duration auditLogsRetention;
+    private final Counter deletedRefreshTokensCounter;
+    private final Counter deletedOtpsCounter;
+    private final Counter deletedOutboxSentCounter;
+    private final Counter deletedOutboxFailedCounter;
+    private final Counter deletedArchivedNotificationsCounter;
+    private final Counter deletedAuditLogsCounter;
 
     public SweepingService(RefreshTokenRepository refreshTokenRepository,
                            EmailVerificationOtpRepository otpRepository,
@@ -47,6 +55,7 @@ public class SweepingService {
                            AuditLogRepository auditLogRepository,
                            JdbcTemplate jdbcTemplate,
                            Clock clock,
+                           MeterRegistry meterRegistry,
                            @Value("${app.outbox.sent-retention:24h}") Duration sentRetention,
                            @Value("${app.outbox.failed-retention:7d}") Duration failedRetention,
                            @Value("${app.retention.archived-notifications:90d}") Duration archivedNotificationsRetention,
@@ -62,6 +71,19 @@ public class SweepingService {
         this.failedRetention = failedRetention;
         this.archivedNotificationsRetention = archivedNotificationsRetention;
         this.auditLogsRetention = auditLogsRetention;
+        this.deletedRefreshTokensCounter = sweepCounter(meterRegistry, "refresh_tokens");
+        this.deletedOtpsCounter = sweepCounter(meterRegistry, "otps");
+        this.deletedOutboxSentCounter = sweepCounter(meterRegistry, "outbox_sent");
+        this.deletedOutboxFailedCounter = sweepCounter(meterRegistry, "outbox_failed");
+        this.deletedArchivedNotificationsCounter = sweepCounter(meterRegistry, "archived_notifications");
+        this.deletedAuditLogsCounter = sweepCounter(meterRegistry, "audit_logs");
+    }
+
+    private static Counter sweepCounter(MeterRegistry meterRegistry, String target) {
+        return Counter.builder("sweep.deleted")
+                .tag("target", target)
+                .description("Rows deleted by nightly maintenance sweep")
+                .register(meterRegistry);
     }
 
     /**
@@ -95,6 +117,24 @@ public class SweepingService {
                 now.minus(archivedNotificationsRetention));
         int deletedAuditLogs = auditLogRepository.deleteCreatedBefore(
                 now.minus(auditLogsRetention));
+        if (deletedTokens > 0) {
+            deletedRefreshTokensCounter.increment(deletedTokens);
+        }
+        if (deletedOtps > 0) {
+            deletedOtpsCounter.increment(deletedOtps);
+        }
+        if (deletedSentOutbox > 0) {
+            deletedOutboxSentCounter.increment(deletedSentOutbox);
+        }
+        if (deletedFailedOutbox > 0) {
+            deletedOutboxFailedCounter.increment(deletedFailedOutbox);
+        }
+        if (deletedArchivedNotifications > 0) {
+            deletedArchivedNotificationsCounter.increment(deletedArchivedNotifications);
+        }
+        if (deletedAuditLogs > 0) {
+            deletedAuditLogsCounter.increment(deletedAuditLogs);
+        }
         log.atInfo()
                 .setMessage("swept expired credentials, processed outbox events, and aged records")
                 .addKeyValue("deletedRefreshTokens", deletedTokens)

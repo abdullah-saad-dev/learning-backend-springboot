@@ -9,6 +9,7 @@ import com.example.demo.auth.service.SweepingService;
 import com.example.demo.notifications.entity.Notification;
 import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.repository.NotificationRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
@@ -66,6 +67,7 @@ class OutboxRelayServiceTest {
     private ThreadPoolTaskExecutor emailTaskExecutor;
 
     private MutableClock clock;
+    private SimpleMeterRegistry meterRegistry;
     private List<SimpleMailMessage> sentMessages;
     private RuntimeException nextMailError;
     private OutboxRelayService relay;
@@ -74,6 +76,7 @@ class OutboxRelayServiceTest {
     void setUp() {
         jdbc.execute("truncate table outbox_events, notifications, audit_logs, refresh_tokens, email_verification_otps, users cascade");
         clock = new MutableClock(START_TIME);
+        meterRegistry = new SimpleMeterRegistry();
         sentMessages = new ArrayList<>();
         nextMailError = null;
         relay = newRelay(Runnable::run);
@@ -95,6 +98,8 @@ class OutboxRelayServiceTest {
         assertThat(updated.getStatus()).isEqualTo(OutboxStatus.SENT);
         assertThat(updated.getProcessedAt()).isEqualTo(START_TIME);
         assertThat(updated.getLastError()).isNull();
+        assertThat(meterRegistry.get("notifications.email.sent").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("notifications.email.failures").counter().count()).isZero();
     }
 
     @Test
@@ -147,6 +152,8 @@ class OutboxRelayServiceTest {
         // No longer claimed
         clock.set(clock.instant().plus(Duration.ofHours(5)));
         assertThat(relay.pollAndDispatch()).isZero();
+        assertThat(meterRegistry.get("notifications.email.retries").counter().count()).isEqualTo(5.0);
+        assertThat(meterRegistry.get("notifications.email.failures").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -161,6 +168,7 @@ class OutboxRelayServiceTest {
                 .isEqualTo(OutboxStatus.PENDING);
         assertThat(outboxEventRepository.findById(active.getId()).orElseThrow().getStatus())
                 .isEqualTo(OutboxStatus.PROCESSING);
+        assertThat(meterRegistry.get("outbox.events.recovered").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -178,6 +186,7 @@ class OutboxRelayServiceTest {
         assertThat(reloaded.getAttempts()).isZero();
         assertThat(reloaded.getNextAttemptAt()).isEqualTo(START_TIME);
         assertThat(sentMessages).isEmpty();
+        assertThat(meterRegistry.get("notifications.email.pool.rejected").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -196,6 +205,7 @@ class OutboxRelayServiceTest {
                 auditLogRepository,
                 jdbc,
                 clock,
+                meterRegistry,
                 Duration.ofHours(24),
                 Duration.ofDays(7),
                 Duration.ofDays(90),
@@ -208,6 +218,8 @@ class OutboxRelayServiceTest {
         assertThat(outboxEventRepository.findById(freshSent.getId())).isPresent();
         assertThat(outboxEventRepository.findById(recentFailed.getId())).isPresent();
         assertThat(outboxEventRepository.findById(pending.getId())).isPresent();
+        assertThat(meterRegistry.get("sweep.deleted").tag("target", "outbox_sent").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("sweep.deleted").tag("target", "outbox_failed").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -237,6 +249,7 @@ class OutboxRelayServiceTest {
                 auditLogRepository,
                 jdbc,
                 clock,
+                meterRegistry,
                 Duration.ofHours(24),
                 Duration.ofDays(7),
                 Duration.ofDays(90),
@@ -250,6 +263,8 @@ class OutboxRelayServiceTest {
         assertThat(notificationRepository.findById(oldUnarchivedUnread.getId())).isPresent();
         assertThat(auditLogRepository.findById(oldAudit.getId())).isEmpty();
         assertThat(auditLogRepository.findById(recentAudit.getId())).isPresent();
+        assertThat(meterRegistry.get("sweep.deleted").tag("target", "archived_notifications").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("sweep.deleted").tag("target", "audit_logs").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -290,6 +305,7 @@ class OutboxRelayServiceTest {
                 transactionTemplate,
                 executor,
                 clock,
+                meterRegistry,
                 "no-reply@managable.local",
                 true,
                 20,

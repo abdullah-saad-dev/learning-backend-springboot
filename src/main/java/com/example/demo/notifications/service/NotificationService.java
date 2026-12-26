@@ -12,6 +12,8 @@ import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.events.NotificationPushEvent;
 import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.notifications.repository.NotificationRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
@@ -19,7 +21,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -41,17 +46,26 @@ public class NotificationService {
     private final AppSecurityContext securityContext;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final Map<NotificationType, Counter> createdCounters;
 
     public NotificationService(NotificationRepository notificationRepository,
                                UserRepository userRepository,
                                AppSecurityContext securityContext,
                                ApplicationEventPublisher eventPublisher,
-                               Clock clock) {
+                               Clock clock,
+                               MeterRegistry meterRegistry) {
         this.notificationRepository = notificationRepository;
         this.userRepository = userRepository;
         this.securityContext = securityContext;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.createdCounters = new EnumMap<>(NotificationType.class);
+        for (NotificationType type : NotificationType.values()) {
+            this.createdCounters.put(type, Counter.builder("notifications.created")
+                    .tag("type", type.name().toLowerCase(Locale.ROOT))
+                    .description("Total in-app notifications created")
+                    .register(meterRegistry));
+        }
     }
 
     /**
@@ -102,6 +116,7 @@ public class NotificationService {
                 .body(body)
                 .createdAt(clock.instant())
                 .build());
+        createdCounters.get(type).increment();
         NotificationResponse response = new NotificationResponse(
                 saved.getId(),
                 saved.getType(),

@@ -19,6 +19,8 @@ import com.example.demo.tasks.exceptions.CommentNotFoundException;
 import com.example.demo.tasks.exceptions.TaskNotFoundException;
 import com.example.demo.tasks.repository.TaskCommentRepository;
 import com.example.demo.tasks.repository.TaskRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -61,6 +63,7 @@ public class TaskCommentService {
     private final AppSecurityContext securityContext;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final Counter commentsCreatedCounter;
 
     public TaskCommentService(TaskCommentRepository commentRepository,
                               TaskRepository taskRepository,
@@ -69,7 +72,8 @@ public class TaskCommentService {
                               NotificationService notificationService,
                               AppSecurityContext securityContext,
                               ApplicationEventPublisher eventPublisher,
-                              Clock clock) {
+                              Clock clock,
+                              MeterRegistry meterRegistry) {
         this.commentRepository = commentRepository;
         this.taskRepository = taskRepository;
         this.projectRepository = projectRepository;
@@ -78,6 +82,9 @@ public class TaskCommentService {
         this.securityContext = securityContext;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.commentsCreatedCounter = Counter.builder("comments.created")
+                .description("Total task comments created")
+                .register(meterRegistry);
     }
 
     public CommentPageResponse listPage(UUID taskId, String cursor, Integer size) {
@@ -122,6 +129,7 @@ public class TaskCommentService {
                 .body(body)
                 .createdAt(clock.instant())
                 .build());
+        commentsCreatedCounter.increment();
 
         UUID projectId = task.getProject().getId();
         String taskLabel = task.getTaskKey() != null ? task.getTaskKey() : task.getTitle();

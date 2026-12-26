@@ -1,5 +1,7 @@
 package com.example.demo.outbox;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -47,6 +49,11 @@ public class OutboxRelayService {
     private final int maxAttempts;
     private final List<Long> retryDelaysSeconds;
     private final long processingLeaseSeconds;
+    private final Counter emailSentCounter;
+    private final Counter emailRetriesCounter;
+    private final Counter emailFailuresCounter;
+    private final Counter poolRejectedCounter;
+    private final Counter recoveredCounter;
 
     public OutboxRelayService(
             OutboxEventRepository outboxEventRepository,
@@ -54,6 +61,7 @@ public class OutboxRelayService {
             TransactionTemplate transactionTemplate,
             @Qualifier("emailTaskExecutor") Executor emailTaskExecutor,
             Clock clock,
+            MeterRegistry meterRegistry,
             @Value("${app.mail.from:no-reply@managable.local}") String mailFrom,
             @Value("${app.outbox.relay-enabled:true}") boolean relayEnabled,
             @Value("${app.outbox.batch-size:20}") int batchSize,
@@ -71,6 +79,21 @@ public class OutboxRelayService {
         this.maxAttempts = Math.max(maxAttempts, 1);
         this.retryDelaysSeconds = parseRetryDelays(retryDelaysConfig);
         this.processingLeaseSeconds = Math.max(processingLeaseSeconds, 1);
+        this.emailSentCounter = Counter.builder("notifications.email.sent")
+                .description("Outbox notification emails sent successfully")
+                .register(meterRegistry);
+        this.emailRetriesCounter = Counter.builder("notifications.email.retries")
+                .description("Outbox notification email retry attempts scheduled")
+                .register(meterRegistry);
+        this.emailFailuresCounter = Counter.builder("notifications.email.failures")
+                .description("Outbox notification emails permanently failed")
+                .register(meterRegistry);
+        this.poolRejectedCounter = Counter.builder("notifications.email.pool.rejected")
+                .description("Outbox email jobs rejected because the worker pool queue was full")
+                .register(meterRegistry);
+        this.recoveredCounter = Counter.builder("outbox.events.recovered")
+                .description("Expired PROCESSING outbox events recovered back to PENDING")
+                .register(meterRegistry);
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval-ms:5000}")
@@ -87,6 +110,7 @@ public class OutboxRelayService {
                 outboxEventRepository.recoverExpiredProcessing(clock.instant()));
         int count = recovered != null ? recovered : 0;
         if (count > 0) {
+            recoveredCounter.increment(count);
             log.atWarn()
                     .setMessage("recovered expired PROCESSING outbox events back to PENDING")
                     .addKeyValue("recoveredCount", count)
@@ -121,6 +145,7 @@ public class OutboxRelayService {
             try {
                 emailTaskExecutor.execute(() -> dispatchEmailJob(job));
             } catch (RejectedExecutionException ex) {
+                poolRejectedCounter.increment();
                 log.atWarn()
                         .setMessage("email worker pool full; releasing outbox event back to PENDING")
                         .addKeyValue("eventId", job.id())
@@ -178,6 +203,7 @@ public class OutboxRelayService {
                     event.setLastError(null);
                     outboxEventRepository.save(event);
                 }));
+        emailSentCounter.increment();
         log.atInfo()
                 .setMessage("outbox notification email sent")
                 .addKeyValue("eventId", job.id())
@@ -196,6 +222,7 @@ public class OutboxRelayService {
                     event.setLastError(truncated);
                     outboxEventRepository.save(event);
                 }));
+        emailFailuresCounter.increment();
         log.atError()
                 .setMessage("outbox event marked FAILED due to invalid payload")
                 .addKeyValue("eventId", eventId)
@@ -216,6 +243,7 @@ public class OutboxRelayService {
                     if (nextAttempts >= maxAttempts) {
                         event.setStatus(OutboxStatus.FAILED);
                         event.setProcessedAt(now);
+                        emailFailuresCounter.increment();
                         log.atError()
                                 .setMessage("outbox email permanently failed after exhausting retries")
                                 .addKeyValue("eventId", job.id())
@@ -228,6 +256,7 @@ public class OutboxRelayService {
                         long delaySeconds = delayForRetry(nextAttempts);
                         event.setStatus(OutboxStatus.PENDING);
                         event.setNextAttemptAt(now.plusSeconds(delaySeconds));
+                        emailRetriesCounter.increment();
                         log.atWarn()
                                 .setMessage("outbox email failed; scheduled retry")
                                 .addKeyValue("eventId", job.id())
