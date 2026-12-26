@@ -3,31 +3,81 @@ package com.example.demo.project;
 import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.project.enums.ProjectPriority;
 import com.example.demo.project.enums.ProjectStatus;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface ProjectRepository extends JpaRepository<Project, UUID> {
-    @Query("""
-                select distinct p from Project as p
-                left join fetch p.membersWithRole
+    // Intentionally omits `left join fetch p.membersWithRole` so PostgreSQL handles pagination
+    // directly instead of Hibernate paginating the whole table in memory.
+    @Query(
+            value = """
+                select p from Project as p
                 where exists (
                     select 1 from Project p2
                     join p2.membersWithRole m
                     where p2.id = p.id
                       and key(m).id = :userId
                 )
-                and (cast(:name as String) is null or upper(p.name) = upper(cast(:name as String)))
+                and (cast(:namePattern as String) is null or lower(p.name) like cast(:namePattern as String))
                 and (:status is null or :status = p.status)
                 and (:priority is null or :priority = p.priority)
-            """)
-    List<Project> search(@Param("name") String name, @Param("userId") UUID userId,
-                         @Param("status") ProjectStatus status, @Param("priority") ProjectPriority priority);
+            """,
+            countQuery = """
+                select count(p) from Project as p
+                where exists (
+                    select 1 from Project p2
+                    join p2.membersWithRole m
+                    where p2.id = p.id
+                      and key(m).id = :userId
+                )
+                and (cast(:namePattern as String) is null or lower(p.name) like cast(:namePattern as String))
+                and (:status is null or :status = p.status)
+                and (:priority is null or :priority = p.priority)
+            """
+    )
+    Page<Project> search(@Param("namePattern") String namePattern,
+                         @Param("userId") UUID userId,
+                         @Param("status") ProjectStatus status,
+                         @Param("priority") ProjectPriority priority,
+                         Pageable pageable);
+
+    @Query(value = """
+        SELECT project_id, COUNT(*)
+        FROM projects_users
+        WHERE project_id IN (:projectIds)
+        GROUP BY project_id
+    """, nativeQuery = true)
+    List<Object[]> countMembersByProjectIds(@Param("projectIds") Collection<UUID> projectIds);
+
+    @Query(value = """
+        SELECT project_id, role
+        FROM projects_users
+        WHERE user_id = :userId
+          AND project_id IN (:projectIds)
+    """, nativeQuery = true)
+    List<Object[]> findUserRolesByProjectIds(@Param("userId") UUID userId,
+                                             @Param("projectIds") Collection<UUID> projectIds);
+
+    @Query(value = """
+        SELECT project_id,
+               COUNT(*) AS total_count,
+               COUNT(*) FILTER (WHERE status NOT IN ('DONE', 'CANCELLED')) AS open_count,
+               COUNT(*) FILTER (WHERE status IN ('IN_PROGRESS', 'IN_REVIEW')) AS started_count,
+               COUNT(*) FILTER (WHERE status IN ('DONE', 'CANCELLED')) AS done_count
+        FROM tasks
+        WHERE project_id IN (:projectIds)
+        GROUP BY project_id
+    """, nativeQuery = true)
+    List<Object[]> summarizeTasksByProjectIds(@Param("projectIds") Collection<UUID> projectIds);
 
     @Query("""
                 select distinct p from Project as p

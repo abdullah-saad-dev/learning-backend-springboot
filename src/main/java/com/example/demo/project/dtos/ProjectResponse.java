@@ -22,10 +22,17 @@ public record ProjectResponse(
         LocalDate dueDate,
         ProjectRole role,
         int memberCount,
-        String keyPrefix
+        String keyPrefix,
+        long totalTaskCount,
+        long openTaskCount,
+        long startedTaskCount,
+        long doneTaskCount
 ) {
-    public static ProjectResponse of(Project project, UUID currentUserId) {
-        ProjectRole role = currentUserId != null ? project.getRoleForUser(currentUserId) : null;
+    public static ProjectResponse of(Project project,
+                                     ProjectRole role,
+                                     int memberCount,
+                                     ProjectTaskCounts taskCounts) {
+        ProjectTaskCounts counts = taskCounts != null ? taskCounts : ProjectTaskCounts.ZERO;
         return new ProjectResponse(
                 project.getId(),
                 project.getName(),
@@ -37,13 +44,26 @@ public record ProjectResponse(
                 project.getStartDate(),
                 project.getDueDate(),
                 role,
-                project.getMemberCount(),
-                project.getKeyPrefix()
+                memberCount,
+                project.getKeyPrefix(),
+                counts.total(),
+                counts.open(),
+                counts.started(),
+                counts.done()
         );
     }
 
+    public static ProjectResponse of(Project project, UUID currentUserId, ProjectTaskCounts taskCounts) {
+        ProjectRole role = currentUserId != null ? project.getRoleForUser(currentUserId) : null;
+        return of(project, role, project.getMemberCount(), taskCounts);
+    }
+
+    public static ProjectResponse of(Project project, UUID currentUserId) {
+        return of(project, currentUserId, ProjectTaskCounts.ZERO);
+    }
+
     public static ProjectResponse of(Project project) {
-        return of(project, null);
+        return of(project, null, ProjectTaskCounts.ZERO);
     }
 
     public static List<ProjectResponse> of(List<Project> projects, UUID currentUserId) {

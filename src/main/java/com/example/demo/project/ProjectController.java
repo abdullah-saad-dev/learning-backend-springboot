@@ -7,6 +7,10 @@ import com.example.demo.project.dtos.*;
 import com.example.demo.project.enums.ProjectPriority;
 import com.example.demo.project.enums.ProjectStatus;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -31,17 +35,19 @@ public class ProjectController {
     }
 
     @GetMapping
-    public List<ProjectResponse> search(@RequestParam(name = "name", required = false) String name,
-                                        @RequestParam(name = "priority", required = false) ProjectPriority priority,
-                                        @RequestParam(name = "status", required = false) ProjectStatus status) {
-        UUID currentUserId = securityContext.getCurrentUserId();
-        return ProjectResponse.of(projectService.search(name, status, priority), currentUserId);
+    public Page<ProjectResponse> search(
+            @RequestParam(name = "name", required = false) String name,
+            @RequestParam(name = "priority", required = false) ProjectPriority priority,
+            @RequestParam(name = "status", required = false) ProjectStatus status,
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+        return projectService.search(name, status, priority, pageable);
     }
 
     @GetMapping("/{projectId}")
     public ProjectResponse findById(@PathVariable("projectId") UUID projectId) {
         UUID currentUserId = securityContext.getCurrentUserId();
-        return ProjectResponse.of(projectService.findById(projectId), currentUserId);
+        Project project = projectService.findById(projectId);
+        return ProjectResponse.of(project, currentUserId, projectService.findTaskCounts(projectId));
     }
 
     @PostMapping
@@ -66,7 +72,8 @@ public class ProjectController {
         UpdateProjectRequest normalized = new UpdateProjectRequest(
                 id, r.name(), r.description(), r.priority(), r.status(), r.startDate(), r.dueDate(), r.version(),
                 r.keyPrefix());
-        ProjectResponse response = ProjectResponse.of(projectService.update(normalized), currentUserId);
+        Project updated = projectService.update(normalized);
+        ProjectResponse response = ProjectResponse.of(updated, currentUserId, projectService.findTaskCounts(id));
         return ResponseEntity.ok().body(response);
     }
 

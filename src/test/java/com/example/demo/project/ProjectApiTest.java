@@ -291,15 +291,67 @@ class ProjectApiTest {
                                 {"userId":"%s","role":"MEMBER"}""".formatted(BOB)))
                 .andExpect(status().isOk());
 
-        // Bob belongs to both projects; left join fetch + exists must load ALL members of each project
-        // so memberCount is 3 (Alpha) and 2 (Beta), not truncated to 1 or failing lazily.
+        // Bob belongs to both projects; batch aggregates must load ALL members of each project
+        // so memberCount is 3 (Alpha) and 2 (Beta) without collection join fetch pagination.
         mvc.perform(get("/api/projects").with(as(BOB)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(2)))
-                .andExpect(jsonPath("$[?(@.name == 'Alpha')].memberCount", hasItem(3)))
-                .andExpect(jsonPath("$[?(@.name == 'Alpha')].role", hasItem("MEMBER")))
-                .andExpect(jsonPath("$[?(@.name == 'Beta')].memberCount", hasItem(2)))
-                .andExpect(jsonPath("$[?(@.name == 'Beta')].role", hasItem("MEMBER")));
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.page.totalElements").value(2))
+                .andExpect(jsonPath("$.content[?(@.name == 'Alpha')].memberCount", hasItem(3)))
+                .andExpect(jsonPath("$.content[?(@.name == 'Alpha')].role", hasItem("MEMBER")))
+                .andExpect(jsonPath("$.content[?(@.name == 'Beta')].memberCount", hasItem(2)))
+                .andExpect(jsonPath("$.content[?(@.name == 'Beta')].role", hasItem("MEMBER")));
+    }
+
+    @Test
+    void listProjectsSupportsPartialCaseInsensitiveSearchPaginationAndTaskCounts() throws Exception {
+        String p1 = createProject(ALICE, "Core Platform");
+        createProject(ALICE, "Mobile App");
+        createProject(ALICE, "Platform Ops");
+
+        // Add tasks to Core Platform: 1 TODO, 1 IN_PROGRESS, 1 DONE
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Backlog item","status":"TODO"}""".formatted(p1)))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Active item","status":"IN_PROGRESS"}""".formatted(p1)))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/tasks").with(as(ALICE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Done item","status":"DONE"}""".formatted(p1)))
+                .andExpect(status().isCreated());
+
+        // Partial case-insensitive search backed by pg_trgm
+        mvc.perform(get("/api/projects").with(as(ALICE))
+                        .param("name", "plat"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.page.totalElements").value(2))
+                .andExpect(jsonPath("$.content[?(@.name == 'Core Platform')].totalTaskCount", hasItem(3)))
+                .andExpect(jsonPath("$.content[?(@.name == 'Core Platform')].openTaskCount", hasItem(2)))
+                .andExpect(jsonPath("$.content[?(@.name == 'Core Platform')].startedTaskCount", hasItem(1)))
+                .andExpect(jsonPath("$.content[?(@.name == 'Core Platform')].doneTaskCount", hasItem(1)));
+
+        // Pagination
+        mvc.perform(get("/api/projects").with(as(ALICE))
+                        .param("page", "0").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.page.totalElements").value(3))
+                .andExpect(jsonPath("$.page.totalPages").value(2));
+
+        // Single project read also includes accurate task counts
+        mvc.perform(get("/api/projects/{id}", p1).with(as(ALICE)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTaskCount").value(3))
+                .andExpect(jsonPath("$.openTaskCount").value(2))
+                .andExpect(jsonPath("$.startedTaskCount").value(1))
+                .andExpect(jsonPath("$.doneTaskCount").value(1));
     }
 
     private String createProject(UUID owner, String name) throws Exception {

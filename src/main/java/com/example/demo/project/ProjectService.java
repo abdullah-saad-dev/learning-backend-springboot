@@ -6,6 +6,8 @@ import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.project.dtos.CreateProjectRequest;
 import com.example.demo.project.dtos.ProjectMemberResponse;
+import com.example.demo.project.dtos.ProjectResponse;
+import com.example.demo.project.dtos.ProjectTaskCounts;
 import com.example.demo.project.dtos.UpdateProjectRequest;
 import com.example.demo.project.enums.ProjectPriority;
 import com.example.demo.project.enums.ProjectRole;
@@ -15,12 +17,15 @@ import com.example.demo.project.exceptions.ProjectNotFoundException;
 import com.example.demo.tasks.repository.TaskRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -62,17 +67,94 @@ public class ProjectService {
     }
 
     /**
-     * Searches projects the current user belongs to, optionally filtered by name, status, and priority.
+     * Searches projects the current user belongs to with case-insensitive partial name matching
+     * (backed by {@code pg_trgm}), pagination, and batch-loaded member/role/task counts.
      */
     @Transactional(readOnly = true)
-    public List<Project> search(String name, ProjectStatus status, ProjectPriority priority) {
+    public Page<ProjectResponse> search(String name, ProjectStatus status, ProjectPriority priority, Pageable pageable) {
         UUID userId = securityContext.getCurrentUserId();
-        List<Project> readProjects = projectRepository.search(name, userId, status, priority);
+        String namePattern = toLikePattern(name);
+        Page<Project> page = projectRepository.search(namePattern, userId, status, priority, pageable);
+        if (page.isEmpty()) {
+            return page.map(p -> ProjectResponse.of(p, null, 0, ProjectTaskCounts.ZERO));
+        }
+        List<UUID> projectIds = page.getContent().stream().map(Project::getId).toList();
+        Map<UUID, Integer> memberCounts = loadMemberCounts(projectIds);
+        Map<UUID, ProjectRole> userRoles = loadUserRoles(userId, projectIds);
+        Map<UUID, ProjectTaskCounts> taskCounts = loadTaskCounts(projectIds);
         log.atDebug()
-                .addKeyValue("projectsIds", readProjects.stream().map(Project::getId).toList())
-                .setMessage("projects read")
+                .addKeyValue("projectIds", projectIds)
+                .setMessage("projects page read")
                 .log();
-        return readProjects;
+        return page.map(p -> ProjectResponse.of(
+                p,
+                userRoles.get(p.getId()),
+                memberCounts.getOrDefault(p.getId(), 0),
+                taskCounts.getOrDefault(p.getId(), ProjectTaskCounts.ZERO)
+        ));
+    }
+
+    @Transactional(readOnly = true)
+    public ProjectTaskCounts findTaskCounts(UUID projectId) {
+        if (projectId == null) {
+            return ProjectTaskCounts.ZERO;
+        }
+        return loadTaskCounts(List.of(projectId)).getOrDefault(projectId, ProjectTaskCounts.ZERO);
+    }
+
+    private Map<UUID, Integer> loadMemberCounts(Collection<UUID> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Integer> result = new HashMap<>();
+        for (Object[] row : projectRepository.countMembersByProjectIds(projectIds)) {
+            result.put(asUuid(row[0]), ((Number) row[1]).intValue());
+        }
+        return result;
+    }
+
+    private Map<UUID, ProjectRole> loadUserRoles(UUID userId, Collection<UUID> projectIds) {
+        if (userId == null || projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, ProjectRole> result = new HashMap<>();
+        for (Object[] row : projectRepository.findUserRolesByProjectIds(userId, projectIds)) {
+            if (row[1] != null) {
+                result.put(asUuid(row[0]), ProjectRole.valueOf(row[1].toString()));
+            }
+        }
+        return result;
+    }
+
+    private Map<UUID, ProjectTaskCounts> loadTaskCounts(Collection<UUID> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, ProjectTaskCounts> result = new HashMap<>();
+        for (Object[] row : projectRepository.summarizeTasksByProjectIds(projectIds)) {
+            result.put(asUuid(row[0]), new ProjectTaskCounts(
+                    ((Number) row[1]).longValue(),
+                    ((Number) row[2]).longValue(),
+                    ((Number) row[3]).longValue(),
+                    ((Number) row[4]).longValue()
+            ));
+        }
+        return result;
+    }
+
+    private static UUID asUuid(Object raw) {
+        return raw instanceof UUID u ? u : UUID.fromString(raw.toString());
+    }
+
+    private static String toLikePattern(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String escaped = raw.trim().toLowerCase(Locale.ROOT)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return "%" + escaped + "%";
     }
 
     /**
