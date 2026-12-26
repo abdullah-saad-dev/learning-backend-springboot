@@ -16,8 +16,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Cross-Replica SSE Event Durability** | Live SSE pushes run in memory after commit (emails already use the PostgreSQL outbox below) | In-flight SSE pushes are lost if a JVM crashes after commit or hits another replica | Add Redis Pub/Sub relay for cross-replica SSE pushes | High |
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Amazon SQS (Visibility Timeout + DLQ) or Kafka/MSK, deliver via AWS SES, and use idempotency keys | Medium |
 | **Avatar Storage** | Base64 data URLs in `users.avatar_url` | Bloats DB rows, backups, and comment/member JSON payloads | Object storage (S3/MinIO) + short CDN URLs | Medium |
-| **Observability** | Structured logs only | No dashboards/alerts for active SSE count, delivery lag, or SMTP errors | Micrometer + Prometheus metrics & Grafana alerts | Medium |
-| **Table Growth & Retention** | Archived `notifications` and `audit_logs` never purged | Indefinite table/index growth slows writes and backups | Retention policy / monthly partitioning / cold archive | Low |
+| **Observability (Dashboards & Alerting)** | Built-in Micrometer gauges/counters exposed on ADMIN-only `/actuator/metrics` and `/actuator/prometheus` | No external scraping, historical time-series, dashboards, or automated alerting yet | Run Prometheus + Grafana scraping `/actuator/prometheus` with alerting rules | Medium |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 
@@ -46,9 +45,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Base64 Avatars in PostgreSQL** (`users.avatar_url`)
   - *Problem:* Storing data-URI images inside `users` inflates every comment, member list, and notification join payload.
   - *Upgrade:* Upload resized avatars to S3/MinIO/R2 and store only the CDN URL in `users.avatar_url`.
-- **Retention & Partitioning** (`notifications`, `audit_logs`)
-  - *Problem:* `SweepingService` cleans expired refresh tokens, OTPs, and processed `outbox_events`, but archived `notifications` and old `audit_logs` accumulate indefinitely.
-  - *Upgrade:* Extend scheduled maintenance (under the same PostgreSQL advisory lock) to purge archived notifications older than e.g. 90 days, and consider monthly range partitioning on `audit_logs`.
+- **Audit Log Partitioning at Extreme Scale** (`audit_logs`)
+  - *Note:* Nightly retention deletes are now implemented (see **Implemented** below). Consider monthly range partitioning on `audit_logs` only if row volume grows into tens of millions.
 
 #### 3. Security & Observability
 
@@ -58,9 +56,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Distributed Rate Limiting**
   - *Problem:* `limit_req_zone` in `frontend/nginx.conf` is local to a single Nginx instance.
   - *Upgrade:* Move auth/API rate limits to Redis-backed sliding windows if running multiple edge proxies.
-- **Metrics & Alerting**
-  - *Problem:* No runtime telemetry for SSE emitter count, dropped connections, outbox depth, or email send failure rates.
-  - *Upgrade:* Add Micrometer gauges/counters exposed via `/actuator/prometheus` (e.g., `sse.emitters.active`, `notifications.created`, `notifications.email.failures`, `comments.created`).
+- **External Dashboards & Alerting**
+  - *Note:* Built-in Micrometer gauges/counters and ADMIN-only `/actuator/metrics` and `/actuator/prometheus` endpoints are now implemented (see **Implemented** below). Remaining work requires external Prometheus scraping, Grafana dashboards, and alerting rules.
 
 ---
 
@@ -81,6 +78,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Client Boot Member Fan-Out** | Lazy cached `ensureProjectMembers(projectId)` in `App.jsx` (0 member calls on login) + `assigneeUsername` included on `TaskResponse` | — |
 | **Project Search & Boot Hydration** | Paginated `GET /api/projects` with `pg_trgm` partial name search (`V20`) and batch task/member counts; `GET /api/tasks/summary`, view-scoped task loading, and debounced server-backed `Ctrl+K` palette search | — |
 | **Notifications Package Layout** | Organized `com.example.demo.notifications` into `dto/`, `entity/`, `enums/`, `events/`, `exceptions/`, `repository/`, and `service/` | — |
+| **Table Growth & Retention** | Targeted indexes (`V21`) on `notifications(archived_at) WHERE archived_at IS NOT NULL` and `audit_logs(created_at)`; nightly `SweepingService` deletes archived notifications >90d and `audit_logs` >180d under the existing advisory lock | Monthly `audit_logs` range partitioning only if table volume reaches tens of millions of rows |
+| **Built-in Application Metrics** | `micrometer-registry-prometheus`, ADMIN-only `/actuator/metrics` & `/actuator/prometheus`, in-memory gauges/counters for SSE emitters/replays/evictions, notifications, comments, outbox email delivery/retries/failures, and nightly sweep deletes | External Prometheus scraping, Grafana dashboards, and alerting rules |
 
 ### Detailed Implementation Notes
 
@@ -95,6 +94,12 @@ Pending items appear at the top; completed improvements are listed at the bottom
   - Signup OTP emails remain synchronous so users immediately see delivery failures for 5-minute codes.
 - **Bounded `@Async` Executor** (`AsyncConfig.java`)
   - Dedicated `emailTaskExecutor` (`ThreadPoolTaskExecutor`: core 2, max 4, queue 100, 30s graceful shutdown, MDC `requestId` propagation, and Jakarta Mail 10s connect / 15s read/write timeouts). Rejected outbox jobs are logged and reset to `PENDING` without burning a retry attempt.
+- **Table Growth & Retention** (`V21__add_retention_cleanup_indexes.sql`, `SweepingService.java`, `NotificationRepository.java`, `AuditLogRepository.java`)
+  - Nightly 03:00 maintenance (under `pg_try_advisory_xact_lock(424242L)`) now purges archived `notifications` older than `app.retention.archived-notifications` (90d) and `audit_logs` older than `app.retention.audit-logs` (180d). Active (unarchived) read and unread inbox notifications are untouched.
+  - Partial index `idx_notifications_archived_at` covers only archived rows so active inbox writes are unaffected, and `idx_audit_logs_created_at` keeps range deletes fast.
+- **Built-in Application Metrics** (`pom.xml`, `SecurityConfig.java`, `NotificationSseBroker.java`, `NotificationService.java`, `TaskCommentService.java`, `OutboxRelayService.java`, `SweepingService.java`)
+  - Added `micrometer-registry-prometheus` and exposed `/actuator/metrics` and `/actuator/prometheus` restricted to `ROLE_ADMIN` (while `/actuator/health/**` and `/actuator/info` remain public).
+  - Pre-registered pure in-memory metrics (zero DB queries during scrapes): `sse.emitters.active`, `sse.emitters.users.active`, `sse.emitters.evicted`, `sse.emitters.send.errors`, `sse.replays` (`outcome=replayed|resync`), `notifications.created` (`type=...`), `comments.created`, `notifications.email.sent`, `notifications.email.retries`, `notifications.email.failures`, `notifications.email.pool.rejected`, `outbox.events.recovered`, and `sweep.deleted` (`target=...`). Note: OpenMetrics/Prometheus strips the reserved `_created` suffix, exporting `notifications.created` and `comments.created` as `notifications_total` and `comments_total` on `/actuator/prometheus`.
 
 ---
 
@@ -128,6 +133,9 @@ app.async.email.core-pool-size=2
 app.async.email.max-pool-size=4
 app.async.email.queue-capacity=100
 app.async.email.await-termination-seconds=30
+
+app.retention.archived-notifications=90d
+app.retention.audit-logs=180d
 
 spring.mail.properties.mail.smtp.connectiontimeout=10000
 spring.mail.properties.mail.smtp.timeout=15000
