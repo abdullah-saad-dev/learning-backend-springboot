@@ -687,6 +687,50 @@ class TaskApiTest {
         return ALICE.equals(userId) ? ALICE_PROJECT : BOB_PROJECT;
     }
 
+    @Test
+    void searchSupportsAssigneeUsernameAssigneeFilterPartialQueryAndSummaryCounts() throws Exception {
+        // Add Bob as member of Alice's project
+        jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MEMBER')", ALICE_PROJECT, BOB);
+
+        create(ALICE, "Fix login redirect", false, """
+                {"projectId":"%s","title":"Fix login redirect","status":"TODO","assigneeId":"%s"}"""
+                .formatted(ALICE_PROJECT, ALICE));
+        create(ALICE, "Close sprint", true, """
+                {"projectId":"%s","title":"Close sprint","status":"DONE","assigneeId":"%s"}"""
+                .formatted(ALICE_PROJECT, ALICE));
+        create(ALICE, "Write API docs", false, """
+                {"projectId":"%s","title":"Write API docs","status":"IN_PROGRESS","assigneeId":"%s"}"""
+                .formatted(ALICE_PROJECT, BOB));
+
+        // assigneeId filter + assigneeUsername populated directly on response
+        mvc.perform(get("/api/tasks").with(as(ALICE))
+                        .param("assigneeId", BOB.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Write API docs"))
+                .andExpect(jsonPath("$.content[0].assigneeUsername").value("bob"));
+
+        // Partial case-insensitive q search matches both title and taskKey
+        mvc.perform(get("/api/tasks").with(as(ALICE))
+                        .param("q", "login"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Fix login redirect"));
+
+        mvc.perform(get("/api/tasks").with(as(ALICE))
+                        .param("q", "prj-3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].taskKey").value("PRJ-3"));
+
+        // Summary counts across Alice's workspace: 1 openMine, 1 doneMine, 2 openAll
+        mvc.perform(get("/api/tasks/summary").with(as(ALICE)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.openMine").value(1))
+                .andExpect(jsonPath("$.doneMine").value(1))
+                .andExpect(jsonPath("$.openAll").value(2));
+    }
+
     private void insertUser(UUID id, String name) {
         jdbc.update("""
                 insert into users (id, username, email, password_hash, role, enabled)

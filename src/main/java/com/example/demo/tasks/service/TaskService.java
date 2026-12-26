@@ -7,6 +7,7 @@ import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
+import com.example.demo.tasks.dtos.TaskSummaryResponse;
 import com.example.demo.tasks.dtos.UpdateTaskRequest;
 import com.example.demo.tasks.dtos.UpdateTaskStatusRequest;
 import com.example.demo.tasks.entity.Task;
@@ -286,7 +287,48 @@ public class TaskService {
     @Transactional(readOnly = true)
     public Page<Task> search(String title, Boolean done, UUID projectId,
                              TaskStatus status, TaskPriority priority, Pageable pageable) {
+        return search(title, done, projectId, null, status, priority, null, pageable);
+    }
+
+    /**
+     * Searches a single page of tasks visible to the current user with optional assignee and
+     * partial case-insensitive query ({@code title} or {@code taskKey}) filters.
+     */
+    @Transactional(readOnly = true)
+    public Page<Task> search(String title, Boolean done, UUID projectId, UUID assigneeId,
+                             TaskStatus status, TaskPriority priority, String q, Pageable pageable) {
         UUID userId = securityContext.getCurrentUserId();
-        return taskRepository.search(userId, title, done, projectId, status, priority, pageable);
+        String qPattern = toLikePattern(q);
+        return taskRepository.search(userId, title, done, projectId, assigneeId, status, priority, qPattern, pageable);
+    }
+
+    /**
+     * Returns lightweight workspace task counters for sidebar badges and profile stats without
+     * transferring full task lists on login.
+     */
+    @Transactional(readOnly = true)
+    public TaskSummaryResponse summarize() {
+        UUID userId = securityContext.getCurrentUserId();
+        List<Object[]> rows = taskRepository.summarizeForUser(userId);
+        if (rows == null || rows.isEmpty()) {
+            return new TaskSummaryResponse(0, 0, 0);
+        }
+        Object[] row = rows.getFirst();
+        return new TaskSummaryResponse(
+                row[0] != null ? ((Number) row[0]).longValue() : 0L,
+                row[1] != null ? ((Number) row[1]).longValue() : 0L,
+                row[2] != null ? ((Number) row[2]).longValue() : 0L
+        );
+    }
+
+    private static String toLikePattern(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String escaped = raw.trim().toLowerCase(java.util.Locale.ROOT)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return "%" + escaped + "%";
     }
 }

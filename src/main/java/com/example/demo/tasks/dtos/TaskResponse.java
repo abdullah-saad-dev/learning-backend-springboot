@@ -18,8 +18,8 @@ import java.util.UUID;
  * "version" is the exception: it is deliberately published because a client cannot edit safely
  * without it. Read it here, send it back on the next PUT or PATCH.
  * <p>
- * "assigneeId" is the only part of the assignee published: the client already has the
- * project's member list (GET /api/projects/{id}/members) to resolve it to a name.
+ * "assigneeUsername" is included alongside "assigneeId" so task lists can render assignees
+ * without eagerly fetching every project's member list on login.
  */
 public record TaskResponse(
         UUID id,
@@ -32,6 +32,7 @@ public record TaskResponse(
         TaskPriority priority,
         LocalDate dueDate,
         UUID assigneeId,
+        String assigneeUsername,
         Instant createdAt,
         boolean done,
         long version
@@ -51,6 +52,7 @@ public record TaskResponse(
                 task.getPriority(),
                 task.getDueDate(),
                 assignee != null ? assignee.getId() : null,
+                assignee != null ? assignee.getUsername() : null,
                 task.getCreatedAt(),
                 task.isDone(),
                 task.getVersion()

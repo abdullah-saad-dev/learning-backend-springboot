@@ -3,6 +3,7 @@ package com.example.demo.tasks;
 import com.example.demo.tasks.dtos.CreateTaskRequest;
 import com.example.demo.tasks.dtos.SetDoneRequest;
 import com.example.demo.tasks.dtos.TaskResponse;
+import com.example.demo.tasks.dtos.TaskSummaryResponse;
 import com.example.demo.tasks.dtos.UpdateTaskRequest;
 import com.example.demo.tasks.dtos.UpdateTaskStatusRequest;
 import com.example.demo.tasks.entity.Task;
@@ -34,12 +35,19 @@ public class TaskController {
     @GetMapping
     public Page<TaskResponse> findAll(
             @RequestParam(name = "title", required = false) String title,
+            @RequestParam(name = "q", required = false) String q,
             @RequestParam(name = "done", required = false) Boolean done,
             @RequestParam(name = "projectId", required = false) UUID projectId,
+            @RequestParam(name = "assigneeId", required = false) UUID assigneeId,
             @RequestParam(name = "status", required = false) TaskStatus status,
             @RequestParam(name = "priority", required = false) TaskPriority priority,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        return service.search(title, done, projectId, status, priority, pageable).map(TaskResponse::of);
+        return service.search(title, done, projectId, assigneeId, status, priority, q, pageable).map(TaskResponse::of);
+    }
+
+    @GetMapping("/summary")
+    public TaskSummaryResponse summary() {
+        return service.summarize();
     }
     @GetMapping("/{id}")
     public TaskResponse findById(@PathVariable("id") UUID id) {
