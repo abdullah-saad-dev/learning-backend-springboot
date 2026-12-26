@@ -8,6 +8,8 @@ import com.example.demo.notifications.dto.TaskCommentEventPayload;
 import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.events.TaskCommentPushEvent;
 import com.example.demo.notifications.service.NotificationService;
+import com.example.demo.project.ProjectRepository;
+import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.tasks.dtos.CommentPageResponse;
 import com.example.demo.tasks.dtos.TaskCommentResponse;
 import com.example.demo.tasks.entity.Task;
@@ -53,6 +55,7 @@ public class TaskCommentService {
 
     private final TaskCommentRepository commentRepository;
     private final TaskRepository taskRepository;
+    private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
     private final NotificationService notificationService;
     private final AppSecurityContext securityContext;
@@ -61,6 +64,7 @@ public class TaskCommentService {
 
     public TaskCommentService(TaskCommentRepository commentRepository,
                               TaskRepository taskRepository,
+                              ProjectRepository projectRepository,
                               UserRepository userRepository,
                               NotificationService notificationService,
                               AppSecurityContext securityContext,
@@ -68,6 +72,7 @@ public class TaskCommentService {
                               Clock clock) {
         this.commentRepository = commentRepository;
         this.taskRepository = taskRepository;
+        this.projectRepository = projectRepository;
         this.userRepository = userRepository;
         this.notificationService = notificationService;
         this.securityContext = securityContext;
@@ -116,16 +121,16 @@ public class TaskCommentService {
         int maxLen = Math.max(snippetMaxLength, 1);
         String snippet = body.length() > maxLen ? body.substring(0, maxLen - 1) + "…" : body;
 
-        // Parse @mentions strictly against members of this task's project.
-        Set<User> projectMembers = task.getProject().getMembersWithRole().keySet();
-        Set<User> mentioned = MentionParser.extractMentionedMembers(body, projectMembers);
+        // Parse @mentions strictly against a lightweight projection of project members.
+        List<ProjectMemberSummary> projectMembers = projectRepository.findMemberSummaries(projectId);
+        Set<ProjectMemberSummary> mentioned = MentionParser.extractMentionedSummaries(body, projectMembers);
         Set<UUID> notifiedIds = new HashSet<>();
 
-        for (User member : mentioned) {
-            if (!member.getId().equals(userId)) {
-                notifiedIds.add(member.getId());
+        for (ProjectMemberSummary member : mentioned) {
+            if (!member.id().equals(userId)) {
+                notifiedIds.add(member.id());
                 notificationService.createAndPublish(
-                        member.getId(),
+                        member.id(),
                         author,
                         projectId,
                         taskId,
@@ -154,8 +159,14 @@ public class TaskCommentService {
             }
         }
 
+        Set<UUID> memberIds = new HashSet<>();
+        for (ProjectMemberSummary member : projectMembers) {
+            if (member != null && member.id() != null) {
+                memberIds.add(member.id());
+            }
+        }
         eventPublisher.publishEvent(new TaskCommentPushEvent(
-                memberIdsOf(task),
+                memberIds,
                 new TaskCommentEventPayload("CREATED", taskId, saved.getId(), TaskCommentResponse.of(saved))));
         log.atInfo()
                 .setMessage("comment created")
@@ -180,8 +191,9 @@ public class TaskCommentService {
         comment.setBody(rawBody.trim());
         comment.setUpdatedAt(clock.instant());
         TaskComment saved = commentRepository.saveAndFlush(comment);
+        UUID projectId = task.getProject().getId();
         eventPublisher.publishEvent(new TaskCommentPushEvent(
-                memberIdsOf(task),
+                new HashSet<>(projectRepository.findMemberIds(projectId)),
                 new TaskCommentEventPayload("UPDATED", taskId, saved.getId(), TaskCommentResponse.of(saved))));
         log.atInfo()
                 .setMessage("comment updated")
@@ -199,18 +211,19 @@ public class TaskCommentService {
         TaskComment comment = commentRepository.findByIdAndTaskIdWithAuthor(commentId, taskId)
                 .orElseThrow(() -> new CommentNotFoundException(commentId));
 
+        UUID projectId = task.getProject().getId();
         boolean isAuthor = comment.getAuthor() != null && userId.equals(comment.getAuthor().getId());
-        boolean isManager = comment.getTask().getProject().isManager(userId);
+        boolean isManager = projectRepository.isManager(projectId, userId);
         if (!isAuthor && !isManager && !isAdmin()) {
             throw new AccessDeniedException("Only the comment author or a project manager can delete this comment");
         }
         UUID authorId = comment.getAuthor() != null ? comment.getAuthor().getId() : null;
         String authorUsername = comment.getAuthor() != null ? comment.getAuthor().getUsername() : null;
-        Set<UUID> memberIds = memberIdsOf(task);
+        Set<UUID> memberIds = new HashSet<>(projectRepository.findMemberIds(projectId));
         commentRepository.delete(comment);
         if (!isAuthor) {
             Map<String, Object> changes = new LinkedHashMap<>();
-            changes.put("projectId", task.getProject().getId().toString());
+            changes.put("projectId", projectId.toString());
             changes.put("commentId", commentId.toString());
             changes.put("title", task.getTitle());
             if (task.getTaskKey() != null) {
@@ -234,18 +247,6 @@ public class TaskCommentService {
                 .addKeyValue("actorId", userId)
                 .addKeyValue("moderated", !isAuthor)
                 .log();
-    }
-
-    private static Set<UUID> memberIdsOf(Task task) {
-        Set<UUID> ids = new HashSet<>();
-        if (task.getProject() != null && task.getProject().getMembersWithRole() != null) {
-            for (User member : task.getProject().getMembersWithRole().keySet()) {
-                if (member != null && member.getId() != null) {
-                    ids.add(member.getId());
-                }
-            }
-        }
-        return ids;
     }
 
     private Task requireVisibleTask(UUID taskId) {

@@ -1,5 +1,6 @@
 package com.example.demo.project;
 
+import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.project.enums.ProjectPriority;
 import com.example.demo.project.enums.ProjectStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -59,6 +60,22 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
           and key(m).id = :userId
     """)
     boolean isMember(@Param("projectId") UUID projectId, @Param("userId") UUID userId);
+
+    @Query("""
+        select new com.example.demo.project.dtos.ProjectMemberSummary(key(m).id, key(m).username, key(m).email)
+        from Project p
+        join p.membersWithRole m
+        where p.id = :projectId
+    """)
+    List<ProjectMemberSummary> findMemberSummaries(@Param("projectId") UUID projectId);
+
+    @Query("""
+        select key(m).id
+        from Project p
+        join p.membersWithRole m
+        where p.id = :projectId
+    """)
+    List<UUID> findMemberIds(@Param("projectId") UUID projectId);
 
     @Modifying(clearAutomatically = true)
     @Query("DELETE FROM Project p WHERE p.id = :projectId AND p.version = :expectedVersion")

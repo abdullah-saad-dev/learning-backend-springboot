@@ -1,6 +1,7 @@
 package com.example.demo.tasks.service;
 
 import com.example.demo.auth.entity.User;
+import com.example.demo.project.dtos.ProjectMemberSummary;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,8 +19,10 @@ public final class MentionParser {
     private MentionParser() {
     }
 
-    public static Set<User> extractMentionedMembers(String body, Collection<User> projectMembers) {
-        Set<User> matched = new LinkedHashSet<>();
+    public static Set<ProjectMemberSummary> extractMentionedSummaries(
+            String body,
+            Collection<ProjectMemberSummary> projectMembers) {
+        Set<ProjectMemberSummary> matched = new LinkedHashSet<>();
         if (body == null || body.isBlank() || projectMembers == null || projectMembers.isEmpty()) {
             return matched;
         }
@@ -27,8 +30,35 @@ public final class MentionParser {
 
         // Precompute unambiguous short handles (email local-part & first word of username)
         Map<String, Integer> shortHandleCounts = new HashMap<>();
+        for (ProjectMemberSummary member : projectMembers) {
+            for (String handle : shortHandlesOf(member != null ? member.username() : null,
+                    member != null ? member.email() : null)) {
+                shortHandleCounts.merge(handle, 1, Integer::sum);
+            }
+        }
+
+        for (ProjectMemberSummary member : projectMembers) {
+            if (member == null || member.id() == null) {
+                continue;
+            }
+            if (matchesMember(lowerBody, member.username(), member.email(), shortHandleCounts)) {
+                matched.add(member);
+            }
+        }
+        return matched;
+    }
+
+    public static Set<User> extractMentionedMembers(String body, Collection<User> projectMembers) {
+        Set<User> matched = new LinkedHashSet<>();
+        if (body == null || body.isBlank() || projectMembers == null || projectMembers.isEmpty()) {
+            return matched;
+        }
+        String lowerBody = body.toLowerCase(Locale.ROOT);
+
+        Map<String, Integer> shortHandleCounts = new HashMap<>();
         for (User member : projectMembers) {
-            for (String handle : shortHandlesOf(member)) {
+            for (String handle : shortHandlesOf(member != null ? member.getUsername() : null,
+                    member != null ? member.getEmail() : null)) {
                 shortHandleCounts.merge(handle, 1, Integer::sum);
             }
         }
@@ -37,41 +67,45 @@ public final class MentionParser {
             if (member == null || member.getId() == null) {
                 continue;
             }
-            boolean hit = false;
-            if (member.getEmail() != null && !member.getEmail().isBlank()) {
-                hit = containsMention(lowerBody, member.getEmail().trim().toLowerCase(Locale.ROOT));
-            }
-            if (!hit && member.getUsername() != null && !member.getUsername().isBlank()) {
-                hit = containsMention(lowerBody, member.getUsername().trim().toLowerCase(Locale.ROOT));
-            }
-            if (!hit) {
-                for (String handle : shortHandlesOf(member)) {
-                    if (shortHandleCounts.getOrDefault(handle, 0) == 1 && containsMention(lowerBody, handle)) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-            if (hit) {
+            if (matchesMember(lowerBody, member.getUsername(), member.getEmail(), shortHandleCounts)) {
                 matched.add(member);
             }
         }
         return matched;
     }
 
-    private static Set<String> shortHandlesOf(User user) {
-        Set<String> handles = new LinkedHashSet<>();
-        if (user == null) {
-            return handles;
+    private static boolean matchesMember(String lowerBody,
+                                         String username,
+                                         String email,
+                                         Map<String, Integer> shortHandleCounts) {
+        boolean hit = false;
+        if (email != null && !email.isBlank()) {
+            hit = containsMention(lowerBody, email.trim().toLowerCase(Locale.ROOT));
         }
-        if (user.getEmail() != null) {
-            int at = user.getEmail().indexOf('@');
-            if (at > 0) {
-                handles.add(user.getEmail().substring(0, at).trim().toLowerCase(Locale.ROOT));
+        if (!hit && username != null && !username.isBlank()) {
+            hit = containsMention(lowerBody, username.trim().toLowerCase(Locale.ROOT));
+        }
+        if (!hit) {
+            for (String handle : shortHandlesOf(username, email)) {
+                if (shortHandleCounts.getOrDefault(handle, 0) == 1 && containsMention(lowerBody, handle)) {
+                    hit = true;
+                    break;
+                }
             }
         }
-        if (user.getUsername() != null) {
-            String trimmed = user.getUsername().trim();
+        return hit;
+    }
+
+    private static Set<String> shortHandlesOf(String username, String email) {
+        Set<String> handles = new LinkedHashSet<>();
+        if (email != null) {
+            int at = email.indexOf('@');
+            if (at > 0) {
+                handles.add(email.substring(0, at).trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        if (username != null) {
+            String trimmed = username.trim();
             if (!trimmed.isEmpty()) {
                 String firstWord = trimmed.split("\\s+")[0].toLowerCase(Locale.ROOT);
                 if (!firstWord.isEmpty()) {
