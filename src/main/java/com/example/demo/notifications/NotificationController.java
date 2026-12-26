@@ -34,11 +34,24 @@ public class NotificationController {
     }
 
     @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(HttpServletResponse response) {
+    public SseEmitter stream(
+            @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId,
+            HttpServletResponse response) {
         // Prevent reverse proxies (e.g., Nginx) from buffering Server-Sent Events.
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache");
-        return sseBroker.subscribe(securityContext.getCurrentUserId());
+        UUID userId = securityContext.getCurrentUserId();
+        SseEmitter emitter = sseBroker.subscribe(userId);
+        if (lastEventId != null && !lastEventId.isBlank()) {
+            try {
+                NotificationReplayResult replay = notificationService.getMissedSince(userId, lastEventId);
+                sseBroker.deliverReplay(userId, emitter, replay);
+            } catch (RuntimeException ex) {
+                sseBroker.remove(userId, emitter);
+                throw ex;
+            }
+        }
+        return emitter;
     }
 
     @PatchMapping("/{id}/read")

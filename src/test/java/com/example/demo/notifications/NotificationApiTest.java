@@ -3,6 +3,7 @@ package com.example.demo.notifications;
 import com.example.demo.MockMvcSecurity;
 import com.example.demo.PostgresTestContainer;
 import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,8 +16,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -41,10 +45,13 @@ class NotificationApiTest {
     private MockMvc mvc;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private NotificationSseBroker sseBroker;
 
     @BeforeEach
     void reset() {
-        jdbc.execute("truncate table notifications, task_comments, audit_logs, projects, users cascade");
+        sseBroker.closeAll();
+        jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com");
         insertUser(BOB, "Bob", "bob@example.com");
         jdbc.update("""
@@ -53,6 +60,11 @@ class NotificationApiTest {
                 PROJECT);
         jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MANAGER')", PROJECT, ALICE);
         jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MEMBER')", PROJECT, BOB);
+    }
+
+    @AfterEach
+    void tearDown() {
+        sseBroker.closeAll();
     }
 
     @Test
@@ -177,6 +189,132 @@ class NotificationApiTest {
                 .andExpect(status().isOk())
                 .andExpect(request().asyncStarted())
                 .andExpect(header().string("X-Accel-Buffering", "no"));
+    }
+
+    @Test
+    void sseStreamReplaysMissedNotificationsInChronologicalOrder() throws Exception {
+        Instant base = Instant.parse("2026-12-26T10:00:00Z");
+        UUID anchorId = insertNotification(BOB, ALICE, "Anchor notification", base, null);
+        UUID missed1 = insertNotification(BOB, ALICE, "Missed first", base.plusSeconds(10), null);
+        UUID missed2 = insertNotification(BOB, ALICE, "Missed second", base.plusSeconds(20), null);
+        insertNotification(BOB, ALICE, "Archived missed", base.plusSeconds(30), base.plusSeconds(35));
+        insertNotification(ALICE, BOB, "Other user missed", base.plusSeconds(40), null);
+
+        MvcResult result = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", anchorId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body)
+                .contains("event:connected")
+                .contains("id:" + missed1)
+                .contains("Missed first")
+                .contains("id:" + missed2)
+                .contains("Missed second")
+                .doesNotContain("Anchor notification")
+                .doesNotContain("Archived missed")
+                .doesNotContain("Other user missed")
+                .doesNotContain("event:resync");
+        assertThat(body.indexOf("Missed first")).isLessThan(body.indexOf("Missed second"));
+    }
+
+    @Test
+    void sseStreamEmitsResyncForInvalidUnknownArchivedOrOtherUsersLastEventId() throws Exception {
+        Instant base = Instant.parse("2026-12-26T10:00:00Z");
+        UUID archivedId = insertNotification(BOB, ALICE, "Archived anchor", base, base.plusSeconds(5));
+        UUID aliceNotifId = insertNotification(ALICE, BOB, "Alice anchor", base, null);
+
+        String invalidBody = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", "not-a-uuid"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(invalidBody).contains("event:resync").contains("invalid_last_event_id");
+
+        String unknownBody = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", UUID.randomUUID().toString()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(unknownBody).contains("event:resync").contains("unknown_last_event_id");
+
+        String archivedBody = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", archivedId.toString()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(archivedBody).contains("event:resync").contains("unknown_last_event_id");
+
+        String otherUserBody = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", aliceNotifId.toString()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(otherUserBody).contains("event:resync").contains("unknown_last_event_id");
+    }
+
+    @Test
+    void sseStreamEmitsResyncWhenMoreThanFiftyNotificationsWereMissed() throws Exception {
+        Instant base = Instant.parse("2026-12-26T10:00:00Z");
+        UUID anchorId = insertNotification(BOB, ALICE, "Anchor", base, null);
+        for (int i = 1; i <= 51; i++) {
+            insertNotification(BOB, ALICE, "Burst " + i, base.plusSeconds(i), null);
+        }
+
+        String body = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .header("Last-Event-ID", anchorId.toString()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(body)
+                .contains("event:resync")
+                .contains("too_many_missed")
+                .doesNotContain("Burst 1");
+    }
+
+    @Test
+    void sseStreamCapsConnectionsAtThreePerUserAndReplacesOldest() throws Exception {
+        MvcResult first = mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk())
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk());
+        assertThat(sseBroker.activeConnectionCount(BOB)).isEqualTo(3);
+
+        // Opening a 4th stream evicts the 1st stream with an explicit "replaced" event.
+        mvc.perform(get("/api/notifications/stream").with(as(BOB))
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk());
+
+        assertThat(sseBroker.activeConnectionCount(BOB)).isEqualTo(3);
+        assertThat(first.getResponse().getContentAsString())
+                .contains("event:replaced")
+                .contains("max_connections_exceeded");
+    }
+
+    private UUID insertNotification(UUID recipientId, UUID actorId, String title, Instant createdAt, Instant archivedAt) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                insert into notifications (id, recipient_id, actor_id, project_id, type, title, body, created_at, archived_at)
+                values (?, ?, ?, ?, 'TASK_ASSIGNED', ?, 'body', ?, ?)""",
+                id,
+                recipientId,
+                actorId,
+                PROJECT,
+                title,
+                Timestamp.from(createdAt),
+                archivedAt != null ? Timestamp.from(archivedAt) : null);
+        return id;
     }
 
     private static RequestPostProcessor as(UUID userId) {

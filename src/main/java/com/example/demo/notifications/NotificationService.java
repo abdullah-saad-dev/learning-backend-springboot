@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -23,6 +24,9 @@ public class NotificationService {
 
     @Value("${app.pagination.notifications.max-size:50}")
     private int maxPageSize = 50;
+
+    @Value("${app.sse.replay-max-events:50}")
+    private int replayMaxEvents = 50;
 
     private final NotificationRepository notificationRepository;
     private final UserRepository userRepository;
@@ -166,6 +170,36 @@ public class NotificationService {
         Notification notification = loadOwned(id);
         notification.setArchivedAt(clock.instant());
         notificationRepository.saveAndFlush(notification);
+    }
+
+    public NotificationReplayResult getMissedSince(UUID userId, String rawLastEventId) {
+        if (rawLastEventId == null || rawLastEventId.isBlank()) {
+            return NotificationReplayResult.replay(List.of());
+        }
+        UUID anchorId;
+        try {
+            anchorId = UUID.fromString(rawLastEventId.trim());
+        } catch (IllegalArgumentException ex) {
+            return NotificationReplayResult.resync("invalid_last_event_id");
+        }
+
+        Optional<Notification> anchorOpt = notificationRepository.findByIdAndRecipientId(anchorId, userId);
+        if (anchorOpt.isEmpty()) {
+            return NotificationReplayResult.resync("unknown_last_event_id");
+        }
+
+        Notification anchor = anchorOpt.get();
+        int max = Math.max(replayMaxEvents, 1);
+        List<Notification> missed = notificationRepository.findMissedSince(
+                userId,
+                anchor.getCreatedAt(),
+                anchor.getId(),
+                PageRequest.of(0, max + 1)
+        );
+        if (missed.size() > max) {
+            return NotificationReplayResult.resync("too_many_missed");
+        }
+        return NotificationReplayResult.replay(NotificationResponse.of(missed));
     }
 
     private Notification loadOwned(UUID id) {

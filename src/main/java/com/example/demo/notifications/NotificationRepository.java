@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -57,6 +58,20 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
           and n.archivedAt is null
     """)
     Optional<Notification> findByIdAndRecipientId(@Param("id") UUID id, @Param("recipientId") UUID recipientId);
+
+    @Query("""
+        select n from Notification n
+        left join fetch n.actor
+        where n.recipientId = :recipientId
+          and n.archivedAt is null
+          and (n.createdAt > :sinceCreatedAt
+               or (n.createdAt = :sinceCreatedAt and n.id > :sinceId))
+        order by n.createdAt asc, n.id asc
+    """)
+    List<Notification> findMissedSince(@Param("recipientId") UUID recipientId,
+                                       @Param("sinceCreatedAt") Instant sinceCreatedAt,
+                                       @Param("sinceId") UUID sinceId,
+                                       Pageable pageable);
 
     @Modifying(clearAutomatically = true)
     @Query("""
