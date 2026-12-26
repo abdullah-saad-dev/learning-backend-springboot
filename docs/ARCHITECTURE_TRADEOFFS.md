@@ -15,13 +15,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Multi-instance SSE** | In-memory `ConcurrentHashMap` in `NotificationSseBroker` | Pushes only reach clients connected to the same JVM replica | Redis Pub/Sub (or Kafka/RabbitMQ) fan-out across replicas | High |
 | **Cross-Replica SSE Event Durability** | Live SSE pushes run in memory after commit (emails already use the PostgreSQL outbox below) | In-flight SSE pushes are lost if a JVM crashes after commit or hits another replica | Add Redis Pub/Sub relay for cross-replica SSE pushes | High |
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Amazon SQS (Visibility Timeout + DLQ) or Kafka/MSK, deliver via AWS SES, and use idempotency keys | Medium |
-| **Pagination Strategy** | Offset pagination (`page`/`size`, clamped via properties) | High-write feeds drift/duplicate across pages; deep `OFFSET` scans degrade | Cursor / keyset pagination `(created_at, id)` | Medium |
-| **Activity Log Indexing** | Native query filtering `changes ->> 'projectId'` JSONB | Unindexed JSONB extraction causes sequential scans as `audit_logs` grows | Dedicated indexed `project_id` column (or GIN/expression index) | Medium |
-| **Project Search & Boot Hydration** | Unpaginated `ProjectRepository.search`; frontend eager `listTasks()` | Large workspaces transfer all tasks/projects on initial login | Paginated `GET /api/projects` + lazy view-scoped task loading | Medium |
 | **Avatar Storage** | Base64 data URLs in `users.avatar_url` | Bloats DB rows, backups, and comment/member JSON payloads | Object storage (S3/MinIO) + short CDN URLs | Medium |
 | **Observability** | Structured logs only | No dashboards/alerts for active SSE count, delivery lag, or SMTP errors | Micrometer + Prometheus metrics & Grafana alerts | Medium |
-| **Mention Member Loading** | Loads full `project.membersWithRole` JPA entity map | Fetches unnecessary columns/associations on large projects | Lightweight projection (`id, username, email`) | Low |
-| **Client Boot Member Fan-Out** | `App.jsx` calls `GET /api/projects/{id}/members` per project on login | HTTP-level N+1 requests when a user belongs to many projects | Lazy-load members on project open or add a bulk endpoint | Low |
 | **Table Growth & Retention** | Archived `notifications` and `audit_logs` never purged | Indefinite table/index growth slows writes and backups | Retention policy / monthly partitioning / cold archive | Low |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
@@ -46,26 +41,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
     - Raw SMTP (`JavaMailSender`) lacks managed deliverability, bounce/complaint handling, and high-throughput quotas.
   - *Cloud-native / AWS upgrade:* Keep writing `outbox_events` atomically in PostgreSQL (avoids dual-write bugs where DB commits but the queue publish fails), replace polling with **CDC (e.g., Debezium reading PostgreSQL WAL)** publishing into **Amazon SQS** (Visibility Timeout handles multi-worker locking + automatic retry, Dead-Letter Queue captures poison messages) or **Kafka / MSK**, deliver email through **Amazon SES**, and use **idempotency keys** (keyed by outbox event `id`) on downstream handlers where duplicate delivery matters.
 
-#### 2. Pagination, Query Performance & Indexing
-
-- **Offset → Cursor (Keyset) Pagination**
-  - *What was done:* `GET /api/notifications` and `GET /api/tasks/{taskId}/comments` now use bounded offset pagination (`page`, `size` clamped by `app.pagination.*` properties) and `AuditLogRepository.findProjectActivity` enforces `LIMIT :limit`.
-  - *Remaining drawback:* Under heavy concurrent inserts, offset pages shift (causing duplicates or skipped items between `page=0` and `page=1`), and deep offsets force PostgreSQL to scan and discard prior rows.
-  - *Upgrade:* Switch high-churn feeds (comments, notifications, activity) to **keyset pagination** using `(created_at, id) < (:cursorCreatedAt, :cursorId)`.
-- **Unindexed JSONB Filter in Project Activity** (`AuditLogRepository.java`)
-  - *Problem:* `a.changes ->> 'projectId' = CAST(:projectId AS text)` executes a JSONB key extraction that cannot use standard B-tree indexes.
-  - *Upgrade:* Promote `project_id UUID` to a first-class nullable column on `audit_logs` with a composite index `(project_id, created_at DESC)`.
-- **Heavy Member Fetch on Comment Creation** (`TaskCommentService.java`)
-  - *Problem:* Loading `task.getProject().getMembersWithRole()` hydrates full `User` entities (including `avatarUrl` blobs and roles) just to match `@mentions` and collect recipient UUIDs.
-  - *Upgrade:* Fetch a lightweight projection query `(id, username, email)` for project members.
-- **Client-Side HTTP Fan-Out for Project Members** (`frontend/src/App.jsx`)
-  - *Problem:* `loadMembersForProjects` issues one `GET /api/projects/{id}/members` request per project on initial workspace load.
-  - *Upgrade:* Load member lists lazily when a project, task drawer, or New Task modal opens, or expose a batched `GET /api/projects/members` endpoint.
-- **Unpaginated Project List & Eager Frontend Task Loading** (`ProjectRepository.java`, `frontend/src/App.jsx`)
-  - *Problem:* `ProjectRepository.search` returns all matching projects in memory with exact-match `upper(name)` only; the frontend `listTasks()` eagerly fetches every page of tasks on boot.
-  - *Upgrade:* Paginate `GET /api/projects` with trigram/ILIKE search (`pg_trgm`) and load tasks per active view/filter on demand.
-
-#### 3. Storage & Data Retention
+#### 2. Storage & Data Retention
 
 - **Base64 Avatars in PostgreSQL** (`users.avatar_url`)
   - *Problem:* Storing data-URI images inside `users` inflates every comment, member list, and notification join payload.
@@ -74,7 +50,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
   - *Problem:* `SweepingService` cleans expired refresh tokens, OTPs, and processed `outbox_events`, but archived `notifications` and old `audit_logs` accumulate indefinitely.
   - *Upgrade:* Extend scheduled maintenance (under the same PostgreSQL advisory lock) to purge archived notifications older than e.g. 90 days, and consider monthly range partitioning on `audit_logs`.
 
-#### 4. Security & Observability
+#### 3. Security & Observability
 
 - **Stateless JWT Revocation Window**
   - *Problem:* Access tokens stay valid for `app.jwt.ttl-minutes` (15m) even after logout or role demotion.
@@ -99,6 +75,12 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **SSE Connection Caps** | Per-user cap (3) in `NotificationSseBroker` (4th tab replaces oldest with `event: replaced`) + per-IP cap (20) in Nginx | Share active-tab limits across JVM replicas via Redis |
 | **Transactional Outbox (Notification Emails)** | PostgreSQL `outbox_events` table + `FOR UPDATE SKIP LOCKED` relay (`OutboxRelayService`): retries with backoff (`SENT` 24h, `FAILED` 7d cleanup) | Live SSE pushes remain in-memory (see pending section above) |
 | **Async Executor Bounds** | Custom bounded `ThreadPoolTaskExecutor` (`AsyncConfig`: core 2, max 4, queue 100), graceful shutdown, MDC `requestId` propagation, SMTP socket timeouts, rejected outbox rows reset to `PENDING` | Tune pool sizes from real traffic metrics |
+| **Activity Log Indexing** | First-class nullable `audit_logs.project_id` column (`V18`) with backfill and partial index `(project_id, created_at DESC, id DESC) WHERE project_id IS NOT NULL` | Monthly partitioning as table grows (see pending section) |
+| **Mention Member Loading** | `ProjectMemberSummary(id, username, email)` projection and `findMemberIds` used in `TaskCommentService` / `MentionParser` | — |
+| **Cursor (Keyset) Pagination** | Opaque Base64URL `(createdAt, id)` cursor pagination (`CursorCodec`) across notifications, comments, and project activity with composite indexes (`V19`) | — |
+| **Client Boot Member Fan-Out** | Lazy cached `ensureProjectMembers(projectId)` in `App.jsx` (0 member calls on login) + `assigneeUsername` included on `TaskResponse` | — |
+| **Project Search & Boot Hydration** | Paginated `GET /api/projects` with `pg_trgm` partial name search (`V20`) and batch task/member counts; `GET /api/tasks/summary`, view-scoped task loading, and debounced server-backed `Ctrl+K` palette search | — |
+| **Notifications Package Layout** | Organized `com.example.demo.notifications` into `dto/`, `entity/`, `enums/`, `events/`, `exceptions/`, `repository/`, and `service/` | — |
 
 ### Detailed Implementation Notes
 
@@ -125,6 +107,7 @@ app.pagination.notifications.default-size=20
 app.pagination.notifications.max-size=50
 app.pagination.comments.default-size=20
 app.pagination.comments.max-size=50
+app.pagination.activity.default-size=20
 app.pagination.activity.max-size=50
 app.comments.notification-snippet-max-length=160
 app.sse.emitter-timeout-ms=1800000
