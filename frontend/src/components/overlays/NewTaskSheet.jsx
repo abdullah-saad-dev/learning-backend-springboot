@@ -19,6 +19,7 @@ import {
 export default function NewTaskSheet({
   projects,
   membersByProject = {},
+  onEnsureMembers,
   me,
   defaultProjectId,
   defaultStatus = 'TODO',
@@ -56,7 +57,10 @@ export default function NewTaskSheet({
     }
 
     let live = true;
-    api.listMembers(form.projectId)
+    const loader = onEnsureMembers
+      ? onEnsureMembers(form.projectId)
+      : api.listMembers(form.projectId);
+    loader
       .then((m) => {
         if (!live || !Array.isArray(m) || m.length === 0) return;
         setMembers(m);
@@ -69,7 +73,7 @@ export default function NewTaskSheet({
         // Keep cached members visible if a transient network error occurs.
       });
     return () => { live = false; };
-  }, [form.projectId, membersByProject]);
+  }, [form.projectId, membersByProject, onEnsureMembers]);
 
   const setField = (key, value) => setForm((f) => ({ ...f, [key]: value }));
 

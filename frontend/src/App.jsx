@@ -21,6 +21,7 @@ import MembersSheet from './components/overlays/MembersSheet.jsx';
 import ProfileSheet from './components/overlays/ProfileSheet.jsx';
 
 const DELETE_GRACE_SECONDS = 5;
+const TASKS_PAGE_SIZE = 50;
 
 function emptyCopyFor({ query, filter, view, hasProjects }) {
   if (!hasProjects) {
@@ -55,6 +56,10 @@ export default function App() {
 
   const [projects, setProjects] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [taskSummary, setTaskSummary] = useState(null);
+  const [tasksPage, setTasksPage] = useState(0);
+  const [tasksHasMore, setTasksHasMore] = useState(false);
+  const [tasksLoadingMore, setTasksLoadingMore] = useState(false);
   const [membersByProject, setMembersByProject] = useState({});
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -100,6 +105,14 @@ export default function App() {
   const pendingDeleteRef = useRef(null);
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const membersByProjectRef = useRef(membersByProject);
+  membersByProjectRef.current = membersByProject;
+  const memberRequestsRef = useRef(new Map());
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const tasksReqSeqRef = useRef(0);
+  const meRef = useRef(me);
+  meRef.current = me;
   const toggleChainsRef = useRef(new Map());
   const commentListenersRef = useRef(new Set());
   const handleOpenNotificationRef = useRef(null);
@@ -135,6 +148,7 @@ export default function App() {
       const task = entry.item;
       try {
         await api.deleteTask(task.id, task.version);
+        refreshCounts();
         notify('Task deleted.');
       } catch (err) {
         setTasks((all) => (all.some((t) => t.id === task.id) ? all : [task, ...all]));
@@ -149,6 +163,7 @@ export default function App() {
       const project = entry.item;
       try {
         await api.deleteProject(project.id, project.version ?? 0);
+        refreshCounts();
         notify('Project deleted.');
       } catch (err) {
         setProjects((all) => (all.some((p) => p.id === project.id) ? all : [project, ...all]));
@@ -294,27 +309,88 @@ export default function App() {
     return () => { live = false; };
   }, []);
 
-  const loadMembersForProjects = useCallback(async (projectList) => {
-    const entries = await Promise.all(
-      (projectList || []).map(async (p) => {
-        try {
-          const list = await api.listMembers(p.id);
-          return [p.id, list || []];
-        } catch {
-          return [p.id, []];
-        }
+  const ensureProjectMembers = useCallback(async (projectId, { force = false } = {}) => {
+    if (!projectId) return [];
+    const cached = membersByProjectRef.current[projectId];
+    if (!force && Array.isArray(cached) && cached.length > 0) {
+      return cached;
+    }
+    const existing = memberRequestsRef.current.get(projectId);
+    if (!force && existing) {
+      return existing;
+    }
+    const promise = api.listMembers(projectId)
+      .then((list) => {
+        const items = Array.isArray(list) ? list : [];
+        setMembersByProject((prev) => ({ ...prev, [projectId]: items }));
+        return items;
       })
-    );
-    setMembersByProject(Object.fromEntries(entries));
+      .catch(() => cached || [])
+      .finally(() => {
+        memberRequestsRef.current.delete(projectId);
+      });
+    memberRequestsRef.current.set(projectId, promise);
+    return promise;
   }, []);
 
+  const refreshCounts = useCallback(async () => {
+    try {
+      const [projPage, summary] = await Promise.all([
+        api.listProjectsPage({ page: 0, size: 100 }),
+        api.getTaskSummary().catch(() => null)
+      ]);
+      const pList = Array.isArray(projPage) ? projPage : (projPage?.content || []);
+      setProjects(pList);
+      if (summary) setTaskSummary(summary);
+      return pList;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const fetchTasksForView = useCallback(async (targetView, { page = 0, append = false, userId } = {}) => {
+    const reqSeq = ++tasksReqSeqRef.current;
+    const effectiveUserId = userId || meRef.current?.id;
+    const params = { page, size: TASKS_PAGE_SIZE };
+    if (targetView?.type === 'mine' && effectiveUserId) {
+      params.assigneeId = effectiveUserId;
+    } else if (targetView?.type === 'project' && targetView.id) {
+      params.projectId = targetView.id;
+    }
+    const res = await api.listTasksPage(params);
+    if (reqSeq !== tasksReqSeqRef.current) return null;
+    const content = Array.isArray(res) ? res : (res?.content || []);
+    const pageMeta = res?.page;
+    const totalPages = pageMeta?.totalPages ?? 1;
+    setTasksPage(pageMeta?.number ?? page);
+    setTasksHasMore((pageMeta?.number ?? page) + 1 < totalPages);
+    setTasks((prev) => {
+      if (!append) return content;
+      const seen = new Set(prev.map((t) => t.id));
+      return [...prev, ...content.filter((t) => !seen.has(t.id))];
+    });
+    return content;
+  }, []);
+
+  const handleLoadMoreTasks = useCallback(async () => {
+    if (tasksLoadingMore || !tasksHasMore) return;
+    setTasksLoadingMore(true);
+    try {
+      await fetchTasksForView(viewRef.current, { page: tasksPage + 1, append: true });
+    } catch {
+      notify('Could not load more tasks.');
+    } finally {
+      setTasksLoadingMore(false);
+    }
+  }, [tasksLoadingMore, tasksHasMore, tasksPage, fetchTasksForView, notify]);
+
   const reloadData = useCallback(async () => {
-    const [p, t] = await Promise.all([api.listProjects(), api.listTasks()]);
-    setProjects(p);
-    setTasks(t);
-    loadMembersForProjects(p);
-    return { projects: p, tasks: t };
-  }, [loadMembersForProjects]);
+    const [p, t] = await Promise.all([
+      refreshCounts(),
+      fetchTasksForView(viewRef.current, { page: 0, append: false })
+    ]);
+    return { projects: p || [], tasks: t || [] };
+  }, [refreshCounts, fetchTasksForView]);
 
   const resyncNotifications = useCallback(async () => {
     try {
@@ -341,15 +417,17 @@ export default function App() {
     lastNotificationIdRef.current = null;
 
     Promise.all([
-      api.listProjects(),
-      api.listTasks(),
+      api.listProjectsPage({ page: 0, size: 100 }),
+      api.getTaskSummary().catch(() => null),
+      fetchTasksForView(viewRef.current, { page: 0, append: false, userId: me.id }),
       api.listNotifications().catch(() => ({ items: [], unreadCount: 0 }))
     ])
-      .then(([p, t, inbox]) => {
+      .then(([projPage, summary, , inbox]) => {
         if (!live) return;
+        const p = Array.isArray(projPage) ? projPage : (projPage?.content || []);
         const items = inbox?.items || [];
         setProjects(p);
-        setTasks(t);
+        if (summary) setTaskSummary(summary);
         setNotifications(items);
         setUnreadCount(inbox?.unreadCount ?? 0);
         setNotifCursor(inbox?.nextCursor || null);
@@ -357,7 +435,6 @@ export default function App() {
         if (items[0]?.id) {
           lastNotificationIdRef.current = items[0].id;
         }
-        loadMembersForProjects(p);
       })
       .catch(() => {
         if (live) notify('Could not load workspace data.');
@@ -417,7 +494,7 @@ export default function App() {
       live = false;
       abort.abort();
     };
-  }, [me, notify, loadMembersForProjects, resyncNotifications]);
+  }, [me, notify, fetchTasksForView, resyncNotifications]);
 
   useEffect(() => {
     try { localStorage.setItem('managable.groupBy', groupBy); } catch {}
@@ -531,6 +608,7 @@ export default function App() {
         if (updated && typeof updated.version === 'number') {
           setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, ...updated } : t)));
         }
+        refreshCounts();
       } catch (err) {
         setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, done: !nextDone, status: prevStatus } : t)));
         if (err.conflict) {
@@ -567,6 +645,7 @@ export default function App() {
         if (updated && typeof updated.version === 'number') {
           setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, ...updated } : t)));
         }
+        refreshCounts();
       } catch (err) {
         setTasks((all) => all.map((t) => (t.id === task.id ? { ...t, status: prevStatus, done: prevDone } : t)));
         if (err.conflict) {
@@ -639,10 +718,18 @@ export default function App() {
 
   const goTo = useCallback((v, tab = 'tasks') => {
     setView(v);
-    if (v.type === 'project') setProjectTab(tab);
+    if (v.type === 'project') {
+      setProjectTab(tab);
+      ensureProjectMembers(v.id);
+    }
     setSelectedId(null);
     setStickyTaskIds(new Set());
-  }, []);
+    if (v.type === 'mine' || v.type === 'all' || v.type === 'project') {
+      fetchTasksForView(v, { page: 0, append: false }).catch(() => {
+        notify('Could not load tasks for this view.');
+      });
+    }
+  }, [ensureProjectMembers, fetchTasksForView, notify]);
 
   const handleFilterChange = useCallback((nextFilter) => {
     setFilter(nextFilter);
@@ -747,15 +834,23 @@ export default function App() {
       setConflictOn(null);
       setStickyTaskIds(new Set());
       if (!tasksRef.current.some((t) => t.id === item.taskId)) {
-        await reloadData();
+        try {
+          const single = await api.getTask(item.taskId);
+          if (single) {
+            setTasks((all) => (all.some((t) => t.id === single.id) ? all : [single, ...all]));
+          }
+        } catch {
+          notify('Could not open task.');
+        }
         setSelectedId(item.taskId);
       }
     } else if (item.projectId) {
       setView({ type: 'project', id: item.projectId });
       setProjectTab('overview');
       setSelectedId(null);
+      ensureProjectMembers(item.projectId);
     }
-  }, [handleToggleNotificationRead, reloadData]);
+  }, [handleToggleNotificationRead, ensureProjectMembers, notify]);
 
   handleOpenNotificationRef.current = handleOpenNotification;
 
@@ -775,6 +870,12 @@ export default function App() {
     setMode('login');
     setProjects([]);
     setTasks([]);
+    setTaskSummary(null);
+    setTasksPage(0);
+    setTasksHasMore(false);
+    setTasksLoadingMore(false);
+    setMembersByProject({});
+    memberRequestsRef.current.clear();
     setNotifications([]);
     setUnreadCount(0);
     setNotifCursor(null);
@@ -808,7 +909,7 @@ export default function App() {
   return (
     <div className="shell">
       <Rail
-        me={me} projects={projects} tasks={tasks} unreadCount={unreadCount} view={view}
+        me={me} projects={projects} tasks={tasks} taskSummary={taskSummary} unreadCount={unreadCount} view={view}
         onView={(v) => goTo(v, 'tasks')}
         onOpenPalette={() => setPaletteOpen(true)}
         onNewTask={() => handleOpenNewTask(activeProject?.id)}
@@ -830,7 +931,11 @@ export default function App() {
           project={activeProject}
           projectTab={projectTab}
           onProjectTab={(tab) => { setProjectTab(tab); setSelectedId(null); }}
-          projectTaskCount={activeProject ? tasks.filter((t) => t.projectId === activeProject.id).length : 0}
+          projectTaskCount={activeProject
+            ? (typeof activeProject.totalTaskCount === 'number'
+              ? activeProject.totalTaskCount
+              : tasks.filter((t) => t.projectId === activeProject.id).length)
+            : 0}
           showProjectSidebar={showProjectSidebar}
           onToggleProjectSidebar={() => setShowProjectSidebar((v) => !v)}
           query={query} onQuery={setQuery}
@@ -886,6 +991,7 @@ export default function App() {
               project={activeProject}
               tasks={tasks}
               members={membersByProject[activeProject.id] || []}
+              onEnsureMembers={ensureProjectMembers}
               tab={projectTab}
               showSidebar={showProjectSidebar}
               onSwitchTab={(tab) => setProjectTab(tab)}
@@ -910,6 +1016,9 @@ export default function App() {
               onQuickPriority={quickPriority}
               onNewTask={(defaultStatus = 'TODO') => handleOpenNewTask(activeProject?.id, defaultStatus)}
               onNewProject={() => setNewProjectOpen(true)}
+              hasMore={tasksHasMore}
+              loadingMore={tasksLoadingMore}
+              onLoadMore={handleLoadMoreTasks}
               emptyFor={emptyCopyFor({ query, filter, view, hasProjects: projects.length > 0 })}
             />
           )}
@@ -922,6 +1031,7 @@ export default function App() {
               conflict={conflictOn === selected.id}
               subscribeCommentEvents={subscribeCommentEvents}
               streamReconnectTick={streamReconnectTick}
+              onEnsureMembers={ensureProjectMembers}
               onConflict={(id) => setConflictOn(id)}
               onQuickStatus={quickStatus}
               onQuickPriority={quickPriority}
@@ -932,6 +1042,7 @@ export default function App() {
               }}
               onUpdated={(updated) => {
                 setTasks((all) => all.map((t) => (t.id === updated.id ? updated : t)));
+                refreshCounts();
                 notify('Task saved.');
               }}
               onDeleted={scheduleDeleteTask}
@@ -952,9 +1063,18 @@ export default function App() {
             setFilter('all');
             setStatusFilter('all');
             setPriorityFilter('all');
-            setSelectedId(task.id);
             setConflictOn(null);
             setStickyTaskIds(new Set());
+            setTasks((all) => (all.some((t) => t.id === task.id) ? all : [task, ...all]));
+            setSelectedId(task.id);
+            ensureProjectMembers(task.projectId);
+            fetchTasksForView({ type: 'project', id: task.projectId }, { page: 0, append: false })
+              .then((loaded) => {
+                if (loaded && !loaded.some((t) => t.id === task.id)) {
+                  setTasks((all) => (all.some((t) => t.id === task.id) ? all : [task, ...all]));
+                }
+              })
+              .catch(() => {});
           }}
           onNewTask={() => handleOpenNewTask(activeProject?.id)}
           onNewProject={() => setNewProjectOpen(true)}
@@ -966,6 +1086,7 @@ export default function App() {
         <NewTaskSheet
           projects={projects}
           membersByProject={membersByProject}
+          onEnsureMembers={ensureProjectMembers}
           me={me}
           defaultProjectId={newTaskProjectId || activeProject?.id}
           defaultStatus={newTaskDefaultStatus}
@@ -976,6 +1097,7 @@ export default function App() {
             setNewTaskProjectId(null);
             setNewTaskDefaultStatus('TODO');
             setSelectedId(created.id);
+            refreshCounts();
             notify('Task created.');
           }}
         />
@@ -1018,7 +1140,10 @@ export default function App() {
           project={membersProject}
           me={me}
           onClose={() => { setMembersOpen(false); setMembersProjectId(null); }}
-          onChanged={() => { reloadData(); }}
+          onChanged={() => {
+            ensureProjectMembers(membersProject.id, { force: true });
+            reloadData();
+          }}
           onDeleted={scheduleDeleteProject}
         />
       )}
@@ -1028,6 +1153,7 @@ export default function App() {
           me={me}
           projects={projects}
           tasks={tasks}
+          taskSummary={taskSummary}
           onClose={() => setProfileOpen(false)}
           onSaved={(updatedMe) => {
             setMe(updatedMe);

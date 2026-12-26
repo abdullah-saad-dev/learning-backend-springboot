@@ -60,6 +60,7 @@ export default function ProjectOverview({
   project,
   tasks,
   members = [],
+  onEnsureMembers,
   tab = 'overview',
   showSidebar = true,
   onSwitchTab,
@@ -80,6 +81,12 @@ export default function ProjectOverview({
   useEffect(() => {
     setDescription(project.description || '');
   }, [project.id, project.description, project.version]);
+
+  useEffect(() => {
+    if (project?.id && onEnsureMembers) {
+      onEnsureMembers(project.id);
+    }
+  }, [project?.id, onEnsureMembers]);
 
   useEffect(() => {
     let live = true;
@@ -117,10 +124,15 @@ export default function ProjectOverview({
     }
   }
 
-  const projectTasks = tasks.filter((t) => t.projectId === project.id);
-  const scopeCount = projectTasks.length;
-  const startedCount = projectTasks.filter((t) => t.status === 'IN_PROGRESS' || t.status === 'IN_REVIEW').length;
-  const doneCount = projectTasks.filter((t) => t.status === 'DONE' || (t.status == null && t.done)).length;
+  const hasServerCounts = typeof project.totalTaskCount === 'number';
+  const projectTasks = hasServerCounts ? [] : tasks.filter((t) => t.projectId === project.id);
+  const scopeCount = hasServerCounts ? project.totalTaskCount : projectTasks.length;
+  const startedCount = hasServerCounts
+    ? (project.startedTaskCount ?? 0)
+    : projectTasks.filter((t) => t.status === 'IN_PROGRESS' || t.status === 'IN_REVIEW').length;
+  const doneCount = hasServerCounts
+    ? (project.doneTaskCount ?? 0)
+    : projectTasks.filter((t) => t.status === 'DONE' || (t.status == null && t.done)).length;
   const pctDone = scopeCount > 0 ? Math.round((doneCount / scopeCount) * 100) : 0;
   const pctStarted = scopeCount > 0 ? Math.round((startedCount / scopeCount) * 100) : 0;
 

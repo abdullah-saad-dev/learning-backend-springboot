@@ -106,13 +106,24 @@ export async function logoutEverywhere() {
 /* ── Tasks ──────────────────────────────────────────────────────────── */
 
 /**
- * REAL — GET /api/tasks?title=&done=&projectId=&status=&priority=&page=&size=
+ * REAL — GET /api/tasks?title=&q=&done=&projectId=&assigneeId=&status=&priority=&page=&size=
  * Returns a Spring Data Page { content: [...], page: { size, number, totalElements, totalPages } }.
  */
-export async function listTasksPage({ title, done, projectId, status, priority, page = 0, size = 20 } = {}) {
+export async function listTasksPage({
+  title, q: searchQuery, done, projectId, assigneeId, status, priority, page = 0, size = 50
+} = {}) {
   if (!USE_LIVE_API) {
     await wait(260);
-    const all = clone(FIXTURES.tasks);
+    let all = clone(FIXTURES.tasks);
+    if (projectId) all = all.filter((t) => t.projectId === projectId);
+    if (assigneeId) all = all.filter((t) => t.assigneeId === assigneeId);
+    if (status) all = all.filter((t) => (t.status || (t.done ? 'DONE' : 'TODO')) === status);
+    if (priority) all = all.filter((t) => (t.priority || 'NONE') === priority);
+    if (done !== undefined && done !== null) all = all.filter((t) => t.done === done);
+    if (searchQuery) {
+      const needle = searchQuery.toLowerCase();
+      all = all.filter((t) => t.title?.toLowerCase().includes(needle) || t.taskKey?.toLowerCase().includes(needle));
+    }
     const start = page * size;
     const slice = all.slice(start, start + size);
     return {
@@ -127,8 +138,10 @@ export async function listTasksPage({ title, done, projectId, status, priority, 
   }
   const q = new URLSearchParams();
   if (title) q.set('title', title);
+  if (searchQuery) q.set('q', searchQuery);
   if (done !== undefined && done !== null) q.set('done', String(done));
   if (projectId) q.set('projectId', projectId);
+  if (assigneeId) q.set('assigneeId', assigneeId);
   if (status) q.set('status', status);
   if (priority) q.set('priority', priority);
   q.set('page', String(page));
@@ -136,21 +149,43 @@ export async function listTasksPage({ title, done, projectId, status, priority, 
   return http(`/api/tasks?${q.toString()}`);
 }
 
+/** REAL — GET /api/tasks/{id} */
+export async function getTask(id) {
+  if (!USE_LIVE_API) {
+    await wait(120);
+    return clone(FIXTURES.tasks.find((t) => t.id === id) || null);
+  }
+  return http(`/api/tasks/${id}`);
+}
+
+/** REAL — GET /api/tasks/summary → { openMine, doneMine, openAll } */
+export async function getTaskSummary() {
+  if (!USE_LIVE_API) {
+    await wait(100);
+    const all = FIXTURES.tasks;
+    const closed = (t) => t.status === 'DONE' || t.status === 'CANCELLED' || (t.status == null && t.done);
+    return {
+      openMine: all.filter((t) => t.assigneeId === FIXTURES.me.id && !closed(t)).length,
+      doneMine: all.filter((t) => t.assigneeId === FIXTURES.me.id && closed(t)).length,
+      openAll: all.filter((t) => !closed(t)).length
+    };
+  }
+  return http('/api/tasks/summary');
+}
+
 /**
  * REAL — GET /api/tasks
- * Fetches all pages (up to 100 per page) and returns the flat array of tasks
- * [{ id, projectId, taskKey, taskNumber, title, details, status, priority,
- *    dueDate, assigneeId, createdAt, done, version }]
- * for every project the caller belongs to.
+ * Fetches all pages (up to 100 per page) and returns the flat array of tasks.
+ * Kept for compatibility; main workspace uses view-scoped listTasksPage().
  */
-export async function listTasks({ title, done, projectId, status, priority } = {}) {
+export async function listTasks({ title, q, done, projectId, assigneeId, status, priority } = {}) {
   if (!USE_LIVE_API) { await wait(260); return clone(FIXTURES.tasks); }
-  const first = await listTasksPage({ title, done, projectId, status, priority, page: 0, size: 100 });
+  const first = await listTasksPage({ title, q, done, projectId, assigneeId, status, priority, page: 0, size: 100 });
   if (Array.isArray(first)) return first;
   const items = [...(first?.content || [])];
   const totalPages = first?.page?.totalPages ?? 1;
   for (let p = 1; p < totalPages; p += 1) {
-    const next = await listTasksPage({ title, done, projectId, status, priority, page: p, size: 100 });
+    const next = await listTasksPage({ title, q, done, projectId, assigneeId, status, priority, page: p, size: 100 });
     if (next?.content?.length) items.push(...next.content);
   }
   return items;
@@ -214,13 +249,47 @@ export async function deleteTask(id, version) {
 /* ── Projects ───────────────────────────────────────────────────────── */
 
 /**
- * REAL — GET /api/projects
- * Returns [{ id, name, description, role, status, priority, memberCount,
- *            startDate, dueDate, version, createdAt }]
+ * REAL — GET /api/projects?name=&status=&priority=&page=&size=
+ * Returns a Spring Data Page { content: [...], page: { size, number, totalElements, totalPages } }
+ * where each project includes memberCount, role, and task count summaries.
  */
-export async function listProjects() {
-  if (!USE_LIVE_API) { await wait(300); return clone(FIXTURES.projects); }
-  return http('/api/projects');
+export async function listProjectsPage({ name, status, priority, page = 0, size = 100 } = {}) {
+  if (!USE_LIVE_API) {
+    await wait(240);
+    let all = clone(FIXTURES.projects);
+    if (name) {
+      const needle = name.toLowerCase();
+      all = all.filter((p) => p.name?.toLowerCase().includes(needle));
+    }
+    if (status) all = all.filter((p) => p.status === status);
+    if (priority) all = all.filter((p) => p.priority === priority);
+    const start = page * size;
+    const slice = all.slice(start, start + size);
+    return {
+      content: slice,
+      page: {
+        size,
+        number: page,
+        totalElements: all.length,
+        totalPages: Math.max(1, Math.ceil(all.length / size))
+      }
+    };
+  }
+  const q = new URLSearchParams();
+  if (name) q.set('name', name);
+  if (status) q.set('status', status);
+  if (priority) q.set('priority', priority);
+  q.set('page', String(page));
+  q.set('size', String(size));
+  return http(`/api/projects?${q.toString()}`);
+}
+
+/**
+ * REAL — GET /api/projects (returns flat array of the first page up to 100 items)
+ */
+export async function listProjects(params = {}) {
+  const res = await listProjectsPage({ page: 0, size: 100, ...params });
+  return Array.isArray(res) ? res : (res?.content || []);
 }
 
 /**

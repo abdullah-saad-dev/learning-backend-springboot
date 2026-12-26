@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import * as api from '../../api/index.js';
 import { isLead, roleClass } from '../../lib/roles.js';
 
 export default function Palette({
@@ -13,9 +14,35 @@ export default function Palette({
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [remoteTasks, setRemoteTasks] = useState([]);
   const input = useRef(null);
 
   useEffect(() => { input.current?.focus(); }, []);
+
+  // Debounced server-side task search so Ctrl+K finds any workspace task without
+  // eagerly downloading every task on login.
+  useEffect(() => {
+    const needle = query.trim();
+    if (!needle || !onSelectTask) {
+      setRemoteTasks([]);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      api.listTasksPage({ q: needle, page: 0, size: 8 })
+        .then((res) => {
+          if (!live) return;
+          setRemoteTasks(Array.isArray(res) ? res : (res?.content || []));
+        })
+        .catch(() => {
+          if (live) setRemoteTasks([]);
+        });
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [query, onSelectTask]);
 
   const items = useMemo(() => {
     const base = [
@@ -39,20 +66,27 @@ export default function Palette({
       ? base.filter((x) => (x.searchText || x.label).toLowerCase().includes(needle))
       : base;
     if (!needle || !onSelectTask) return matchedBase;
-    const matchedTasks = tasks
-      .filter((t) =>
+    const seen = new Set();
+    const combined = [];
+    for (const t of [...remoteTasks, ...tasks]) {
+      if (!t || seen.has(t.id)) continue;
+      if (
         t.title?.toLowerCase().includes(needle)
         || t.taskKey?.toLowerCase().includes(needle)
-      )
-      .slice(0, 8)
-      .map((t) => ({
-        key: `task-${t.id}`,
-        label: t.taskKey ? `${t.taskKey} — ${t.title}` : t.title,
-        cat: 'Task',
-        run: () => onSelectTask(t)
-      }));
+      ) {
+        seen.add(t.id);
+        combined.push(t);
+      }
+      if (combined.length >= 8) break;
+    }
+    const matchedTasks = combined.map((t) => ({
+      key: `task-${t.id}`,
+      label: t.taskKey ? `${t.taskKey} — ${t.title}` : t.title,
+      cat: 'Task',
+      run: () => onSelectTask(t)
+    }));
     return [...matchedTasks, ...matchedBase];
-  }, [query, projects, tasks, onView, onSelectTask, onNewTask, onNewProject, onLogout]);
+  }, [query, projects, tasks, remoteTasks, onView, onSelectTask, onNewTask, onNewProject, onLogout]);
 
   useEffect(() => { setActive(0); }, [query]);
 

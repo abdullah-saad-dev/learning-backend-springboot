@@ -79,9 +79,12 @@ export default function ProjectsView({
 
         <div className="ptable-body" role="rowgroup">
           {filtered.map((project) => {
-            const projectTasks = tasks.filter((t) => t.projectId === project.id);
-            const total = projectTasks.length;
-            const done = projectTasks.filter((t) => isTaskClosed(t)).length;
+            const hasServerCounts = typeof project.totalTaskCount === 'number';
+            const projectTasks = hasServerCounts ? [] : tasks.filter((t) => t.projectId === project.id);
+            const total = hasServerCounts ? project.totalTaskCount : projectTasks.length;
+            const done = hasServerCounts
+              ? (project.doneTaskCount ?? 0)
+              : projectTasks.filter((t) => isTaskClosed(t)).length;
             const pct = total > 0 ? Math.round((done / total) * 100) : 0;
             const rCls = roleClass(project);
 

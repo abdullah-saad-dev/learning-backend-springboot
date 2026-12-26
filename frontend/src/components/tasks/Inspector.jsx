@@ -106,6 +106,7 @@ export default function Inspector({
   conflict,
   subscribeCommentEvents,
   streamReconnectTick = 0,
+  onEnsureMembers,
   onResolve,
   onClose,
   onQuickStatus,
@@ -166,8 +167,11 @@ export default function Inspector({
   useEffect(() => {
     if (!project?.id) return;
     let live = true;
+    const memberLoader = onEnsureMembers
+      ? onEnsureMembers(project.id)
+      : api.listMembers(project.id);
     Promise.all([
-      api.listMembers(project.id).catch(() => []),
+      memberLoader.catch(() => []),
       api.listActivity(project.id).catch(() => ({ items: [] })),
       api.listComments(task.id).catch(() => ({ items: [], nextCursor: null, hasMore: false }))
     ]).then(([m, a, c]) => {
@@ -186,7 +190,7 @@ export default function Inspector({
       }
     });
     return () => { live = false; };
-  }, [project?.id, task.id, task.version]);
+  }, [project?.id, task.id, task.version, onEnsureMembers]);
 
   // Live SSE comment updates for this task without requiring a refresh.
   useEffect(() => {

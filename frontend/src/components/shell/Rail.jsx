@@ -16,6 +16,7 @@ export default function Rail({
   me,
   projects,
   tasks,
+  taskSummary,
   unreadCount = 0,
   view,
   onView,
@@ -30,9 +31,15 @@ export default function Rail({
   const led = projects.filter((p) => p.role === 'LEADER' || p.role === 'MANAGER');
   const joined = projects.filter((p) => p.role !== 'LEADER' && p.role !== 'MANAGER');
 
-  const openMine = tasks.filter((t) => t.assigneeId === me.id && !isTaskClosed(t)).length;
-  const openAll = tasks.filter((t) => !isTaskClosed(t)).length;
-  const openCountFor = (p) => tasks.filter((t) => t.projectId === p.id && !isTaskClosed(t)).length;
+  const openMine = typeof taskSummary?.openMine === 'number'
+    ? taskSummary.openMine
+    : tasks.filter((t) => t.assigneeId === me.id && !isTaskClosed(t)).length;
+  const openAll = typeof taskSummary?.openAll === 'number'
+    ? taskSummary.openAll
+    : tasks.filter((t) => !isTaskClosed(t)).length;
+  const openCountFor = (p) => (typeof p.openTaskCount === 'number'
+    ? p.openTaskCount
+    : tasks.filter((t) => t.projectId === p.id && !isTaskClosed(t)).length);
 
   return (
     <nav className="rail" aria-label="Workspace navigation">

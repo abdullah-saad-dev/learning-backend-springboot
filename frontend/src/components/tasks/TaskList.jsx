@@ -60,6 +60,9 @@ export default function TaskList({
   onQuickPriority,
   onNewTask,
   onNewProject,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   emptyFor
 }) {
   const [page, setPage] = useState(0);
@@ -178,20 +181,26 @@ export default function TaskList({
     );
   }
 
-  const renderRow = (task) => (
-    <TaskRow
-      key={task.id}
-      task={task}
-      project={projectsById[task.projectId]}
-      showProject={showProject && groupBy !== 'project'}
-      assignee={task.assigneeId ? memberLookup[task.projectId]?.[task.assigneeId] : null}
-      canEdit={canEditTask(task)}
-      selected={!!selected && selected.id === task.id}
-      onSelect={onSelect}
-      onQuickStatus={onQuickStatus}
-      onQuickPriority={onQuickPriority}
-    />
-  );
+  const renderRow = (task) => {
+    const memberAssignee = task.assigneeId ? memberLookup[task.projectId]?.[task.assigneeId] : null;
+    const assignee = memberAssignee || (task.assigneeId && task.assigneeUsername
+      ? { id: task.assigneeId, username: task.assigneeUsername }
+      : null);
+    return (
+      <TaskRow
+        key={task.id}
+        task={task}
+        project={projectsById[task.projectId]}
+        showProject={showProject && groupBy !== 'project'}
+        assignee={assignee}
+        canEdit={canEditTask(task)}
+        selected={!!selected && selected.id === task.id}
+        onSelect={onSelect}
+        onQuickStatus={onQuickStatus}
+        onQuickPriority={onQuickPriority}
+      />
+    );
+  };
 
   if (groupBy !== 'none') {
     return (
@@ -238,6 +247,19 @@ export default function TaskList({
             </section>
           );
         })}
+
+        {hasMore && onLoadMore && (
+          <div className="list-load-more">
+            <button
+              type="button"
+              className="btn-ghost-clean bordered"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+            >
+              {loadingMore ? 'Loading…' : 'Load more tasks'}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -269,6 +291,19 @@ export default function TaskList({
               Next
             </button>
           </div>
+        </div>
+      )}
+
+      {hasMore && onLoadMore && (
+        <div className="list-load-more">
+          <button
+            type="button"
+            className="btn-ghost-clean bordered"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+          >
+            {loadingMore ? 'Loading…' : 'Load more tasks'}
+          </button>
         </div>
       )}
     </div>

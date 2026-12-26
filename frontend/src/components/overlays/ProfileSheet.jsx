@@ -32,7 +32,7 @@ function resizeImageToDataUrl(file) {
   });
 }
 
-export default function ProfileSheet({ me, projects, tasks, onClose, onSaved }) {
+export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose, onSaved }) {
   const [username, setUsername] = useState(me.username || '');
   const [bio, setBio] = useState(me.bio || '');
   const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl || '');
@@ -42,8 +42,12 @@ export default function ProfileSheet({ me, projects, tasks, onClose, onSaved }) 
 
   const ledCount = projects.filter((p) => p.role === 'LEADER' || p.role === 'MANAGER').length;
   const memberCount = projects.length - ledCount;
-  const myOpenTasks = tasks.filter((t) => t.assigneeId === me.id && !t.done).length;
-  const myDoneTasks = tasks.filter((t) => t.assigneeId === me.id && t.done).length;
+  const myOpenTasks = typeof taskSummary?.openMine === 'number'
+    ? taskSummary.openMine
+    : tasks.filter((t) => t.assigneeId === me.id && !t.done).length;
+  const myDoneTasks = typeof taskSummary?.doneMine === 'number'
+    ? taskSummary.doneMine
+    : tasks.filter((t) => t.assigneeId === me.id && t.done).length;
 
   async function handleFileSelect(e) {
     const file = e.target.files?.[0];
