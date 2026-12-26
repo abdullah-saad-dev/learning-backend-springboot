@@ -6,6 +6,7 @@ import com.example.demo.project.exceptions.ProjectNotFoundException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,12 +48,15 @@ public class AuditLogService {
         if (event.actorId() == null || event.entityId() == null) {
             return;
         }
+        Map<String, Object> changes = event.changes() != null ? event.changes() : Map.of();
+        UUID projectId = resolveProjectId(event, changes);
         AuditLog entry = AuditLog.builder()
                 .action(event.action())
                 .entityType(event.entityType())
                 .entityId(event.entityId())
+                .projectId(projectId)
                 .actorId(event.actorId())
-                .changes(event.changes() != null ? event.changes() : Map.of())
+                .changes(changes)
                 .createdAt(clock.instant())
                 .build();
         auditLogRepository.save(entry);
@@ -75,6 +79,25 @@ public class AuditLogService {
             throw new ProjectNotFoundException("no project with id " + projectId);
         }
         int limit = Math.max(activityMaxSize, 1);
-        return AuditLogResponse.of(auditLogRepository.findProjectActivity(projectId, limit));
+        return AuditLogResponse.of(auditLogRepository.findProjectActivity(projectId, PageRequest.of(0, limit)));
+    }
+
+    private static UUID resolveProjectId(AuditEvent event, Map<String, Object> changes) {
+        if ("PROJECT".equals(event.entityType())) {
+            return event.entityId();
+        }
+        Object rawProjectId = changes.get("projectId");
+        if (rawProjectId == null) {
+            return null;
+        }
+        String text = rawProjectId.toString().trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(text);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 }

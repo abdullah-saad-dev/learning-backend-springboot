@@ -40,6 +40,9 @@ public class AuditLog {
     @Column(name = "entity_id", nullable = false)
     private UUID entityId;
 
+    @Column(name = "project_id")
+    private UUID projectId;
+
     @Column(name = "actor_id", nullable = false)
     private UUID actorId;
 
