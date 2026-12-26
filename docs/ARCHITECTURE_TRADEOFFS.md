@@ -9,10 +9,10 @@ This document catalogs the known architectural drawbacks, scaling bottlenecks, a
 | Area | Current Implementation | Drawback at Scale | Target Production Upgrade | Priority |
 |---|---|---|---|---|
 | **Multi-instance SSE** | In-memory `ConcurrentHashMap` in `NotificationSseBroker` | Pushes only reach clients connected to the same JVM replica | Redis Pub/Sub (or Kafka/RabbitMQ) fan-out across replicas | High |
-| **Event Durability** | `@Async @TransactionalEventListener(AFTER_COMMIT)` | Push/email lost if JVM crashes after commit or SMTP is down | Transactional Outbox (`outbox_events` + `FOR UPDATE SKIP LOCKED` relay) | High |
-| **Nginx SSE Buffering** | Generic `location /api/` proxy in `frontend/nginx.conf` | Nginx default buffering & 60s read timeout drop/delay SSE streams | Dedicated `location /api/notifications/stream` block | High |
-| **SSE Reconnect Replay** | Best-effort push; client reconciles via `GET` on reload | Short disconnects miss real-time events until manual refresh/reload | Replay missed events via `Last-Event-ID` header | Medium |
-| **SSE Connection Caps** | Unlimited emitters per user | A single user/script opening thousands of tabs exhausts FDs/memory | Cap concurrent emitters per user & per IP | Medium |
+| **Event Durability** | PostgreSQL `outbox_events` table + `FOR UPDATE SKIP LOCKED` relay (`OutboxRelayService`) | Notification emails survive crashes/SMTP outages with retry backoff (`SENT` 24h, `FAILED` 7d cleanup). Multi-instance SSE pushes remain in-memory | Add Redis Pub/Sub relay for cross-replica SSE pushes | High (SSE only) |
+| **Nginx SSE Buffering** | Dedicated `location = /api/notifications/stream` in `frontend/nginx.conf` | Implemented: buffering/cache off, 30m timeout (`1800s`), 20 concurrent streams/IP (`limit_conn`) | Distributed edge limits when running multiple Nginx nodes | Done |
+| **SSE Reconnect Replay** | `Last-Event-ID` replay in `NotificationController` / `NotificationService` | Implemented: replays up to 50 missed notifications; emits `resync` on overflow/invalid/unknown ID; open task comments refresh on reconnect | Comment-level change log only if offline comment diffs without refetch are needed | Done |
+| **SSE Connection Caps** | Per-user cap (3) in `NotificationSseBroker` + per-IP cap (20) in Nginx | Implemented: 4th tab replaces oldest with `event: replaced` to prevent reconnect loops | Share active-tab limits across JVM replicas via Redis | Done |
 | **Pagination Strategy** | Offset pagination (`page`/`size`, clamped via properties) | High-write feeds drift/duplicate across pages; deep `OFFSET` scans degrade | Cursor / keyset pagination `(created_at, id)` | Medium |
 | **Activity Log Indexing** | Native query filtering `changes ->> 'projectId'` JSONB | Unindexed JSONB extraction causes sequential scans as `audit_logs` grows | Dedicated indexed `project_id` column (or GIN/expression index) | Medium |
 | **Mention Member Loading** | Loads full `project.membersWithRole` JPA entity map | Fetches unnecessary columns/associations on large projects | Lightweight projection (`id, username, email`) | Low |
@@ -21,7 +21,7 @@ This document catalogs the known architectural drawbacks, scaling bottlenecks, a
 | **Avatar Storage** | Base64 data URLs in `users.avatar_url` | Bloats DB rows, backups, and comment/member JSON payloads | Object storage (S3/MinIO) + short CDN URLs | Medium |
 | **Table Growth & Retention** | Archived `notifications` and `audit_logs` never purged | Indefinite table/index growth slows writes and backups | Retention policy / monthly partitioning / cold archive | Low |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
-| **Async Executor Bounds** | Default Spring `@Async` task executor | Slow SMTP bursts can queue unbounded tasks or starve threads | Custom bounded `ThreadPoolTaskExecutor` + rejection policy | Medium |
+| **Async Executor Bounds** | Custom bounded `ThreadPoolTaskExecutor` (`AsyncConfig`: core 2, max 4, queue 100) | Implemented: graceful shutdown, MDC `requestId` propagation, SMTP socket timeouts, rejected outbox rows reset to `PENDING` | Tune pool sizes from real traffic metrics | Done |
 | **Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 | **Observability** | Structured logs only | No dashboards/alerts for active SSE count, delivery lag, or SMTP errors | Micrometer + Prometheus metrics & Grafana alerts | Medium |
 
@@ -34,37 +34,22 @@ This document catalogs the known architectural drawbacks, scaling bottlenecks, a
 - **Single-JVM Emitter Registry** (`NotificationSseBroker.java`)
   - *Problem:* `emittersByUser` lives in local JVM heap. Behind a load balancer with 2+ app replicas, a comment `POST` hitting Replica A will not push to a user whose SSE connection lives on Replica B.
   - *Upgrade:* Publish serialized `NotificationPushEvent` / `TaskCommentPushEvent` messages to **Redis Pub/Sub** (or a message broker). Every replica subscribes and fans out to its local `SseEmitter` list.
-- **Dedicated Nginx SSE Proxy Block** (`frontend/nginx.conf`)
-  - *Problem:* `/api/notifications/stream` currently shares `location /api/` with standard REST traffic. While the backend sends `X-Accel-Buffering: no`, Nginx's default `proxy_read_timeout` (60s) and `Connection` header handling can prematurely close idle streams.
-  - *Upgrade:* Add an explicit block before `location /api/`:
-    ```nginx
-    location = /api/notifications/stream {
-        proxy_pass http://app:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Connection '';
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
-    ```
-- **No `Last-Event-ID` Replay**
-  - *Problem:* Notifications emit an SSE `id:`, but `NotificationController.stream` does not read the `Last-Event-ID` header. A brief network drop forces a full inbox refetch or wait until reload.
-  - *Upgrade:* Accept `@RequestHeader(name = "Last-Event-ID", required = false)` on `/api/notifications/stream` and replay newer rows from PostgreSQL on reconnect.
-- **Unbounded SSE Connections per User**
-  - *Problem:* Nothing stops a misbehaving client from opening hundreds of concurrent streams per account, tying up servlet async contexts and file descriptors.
-  - *Upgrade:* Enforce a configurable `app.sse.max-connections-per-user` cap (evicting the oldest emitter or returning `429 Too Many Requests`).
+- **Dedicated Nginx SSE Proxy Block** (`frontend/nginx.conf`) — **Implemented**
+  - `/api/notifications/stream` now has its own `location = /api/notifications/stream` block before `location /api/` with `proxy_buffering off`, `proxy_cache off`, `Connection ''`, `proxy_read_timeout 1800s`, `proxy_send_timeout 1800s`, and `limit_conn sse_conn_limit 20` (HTTP `429` on overflow).
+- **No `Last-Event-ID` Replay** — **Implemented**
+  - `NotificationController.stream` reads `Last-Event-ID` and replays up to `app.sse.replay-max-events` (50) missed non-archived notifications in chronological order. Invalid, unknown, archived, cross-user, or >50-missed reconnects emit `event: resync` so the client reloads its inbox. Open task comments in `Inspector.jsx` also auto-refresh on reconnect.
+- **Unbounded SSE Connections per User** — **Implemented**
+  - `NotificationSseBroker` enforces `app.sse.max-connections-per-user=3` per user (evicting the oldest stream with `event: replaced` before completing it so the old tab stops reconnecting). Nginx additionally caps active streams at 20 per IP.
 
 ---
 
 ### 2. Event Durability & Async Reliability
 
-- **Transactional Outbox Pattern** (`NotificationEventListener.java`, `NotificationSseBroker.java`)
-  - *Problem:* Both email delivery (`@Async @TransactionalEventListener(AFTER_COMMIT)`) and SSE broadcasts execute **after** commit in volatile memory. If the JVM crashes between DB commit and listener execution, or if SMTP returns a transient 5xx, the event is permanently lost (and there are no retries or dead-letter queue).
-  - *Upgrade:* Insert an `outbox_events(id, aggregate_type, event_type, payload, status, attempts, next_attempt_at, created_at)` row **inside the same database transaction**. A background relay worker claims rows with `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches emails/broker pushes, retries with exponential backoff, and marks permanently failing rows `FAILED` for inspection/replay.
-- **Bounded `@Async` Executor**
-  - *Problem:* Without an explicit `TaskExecutor` bean, Spring's `@Async` falls back to `SimpleAsyncTaskExecutor` or default pool behavior that offers weak backpressure during SMTP slowdowns.
-  - *Upgrade:* Define a dedicated bounded `ThreadPoolTaskExecutor` (e.g. core/max pool, finite queue, graceful shutdown, MDC propagation) for outbound email.
+- **Transactional Outbox Pattern** (`NotificationEventListener.java`, `OutboxRelayService.java`, `V17__create_outbox_events_table.sql`) — **Implemented for Notification Emails**
+  - Notification email jobs (task assignments and manager promotions/creations) are written to `outbox_events` (1 row per recipient) **inside the same database transaction** as the domain write. `OutboxRelayService` claims due rows with `SELECT ... FOR UPDATE SKIP LOCKED`, marks them `PROCESSING` with a 5-minute lease, releases the DB connection before SMTP I/O, retries up to 5 times (`30s → 2m → 10m → 30m → 2h`), and marks permanently failing rows `FAILED`. `SweepingService` purges `SENT` rows after 24h and `FAILED` rows after 7d.
+  - Live SSE pushes remain instant in memory until Redis Pub/Sub is added; signup OTP emails remain synchronous so users immediately see delivery failures for 5-minute codes.
+- **Bounded `@Async` Executor** (`AsyncConfig.java`) — **Implemented**
+  - Dedicated `emailTaskExecutor` (`ThreadPoolTaskExecutor`: core 2, max 4, queue 100, 30s graceful shutdown, MDC `requestId` propagation, and Jakarta Mail 10s connect / 15s read/write timeouts). Rejected outbox jobs are logged and reset to `PENDING` without burning a retry attempt.
 
 ---
 
@@ -127,4 +112,24 @@ app.pagination.activity.max-size=50
 app.comments.notification-snippet-max-length=160
 app.sse.emitter-timeout-ms=1800000
 app.sse.heartbeat-interval-ms=25000
+app.sse.max-connections-per-user=3
+app.sse.replay-max-events=50
+
+app.outbox.relay-enabled=true
+app.outbox.poll-interval-ms=5000
+app.outbox.batch-size=20
+app.outbox.max-attempts=6
+app.outbox.retry-delays-seconds=30,120,600,1800,7200
+app.outbox.processing-lease-seconds=300
+app.outbox.sent-retention=24h
+app.outbox.failed-retention=7d
+
+app.async.email.core-pool-size=2
+app.async.email.max-pool-size=4
+app.async.email.queue-capacity=100
+app.async.email.await-termination-seconds=30
+
+spring.mail.properties.mail.smtp.connectiontimeout=10000
+spring.mail.properties.mail.smtp.timeout=15000
+spring.mail.properties.mail.smtp.writetimeout=15000
 ```
