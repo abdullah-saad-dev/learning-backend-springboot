@@ -62,6 +62,7 @@ export default function App() {
   const [notifHasMore, setNotifHasMore] = useState(false);
   const [notifLoadingMore, setNotifLoadingMore] = useState(false);
   const [inboxFilter, setInboxFilter] = useState('all');
+  const [streamReconnectTick, setStreamReconnectTick] = useState(0);
 
   const [view, setView] = useState({ type: 'mine' });
   const [projectTab, setProjectTab] = useState('tasks');
@@ -102,6 +103,9 @@ export default function App() {
   const toggleChainsRef = useRef(new Map());
   const commentListenersRef = useRef(new Set());
   const handleOpenNotificationRef = useRef(null);
+  const lastNotificationIdRef = useRef(null);
+  const inboxFilterRef = useRef(inboxFilter);
+  inboxFilterRef.current = inboxFilter;
 
   const subscribeCommentEvents = useCallback((listener) => {
     commentListenersRef.current.add(listener);
@@ -312,10 +316,29 @@ export default function App() {
     return { projects: p, tasks: t };
   }, [loadMembersForProjects]);
 
+  const resyncNotifications = useCallback(async () => {
+    try {
+      const inbox = await api.listNotifications({
+        unreadOnly: inboxFilterRef.current === 'unread'
+      });
+      const items = inbox?.items || [];
+      setNotifications(items);
+      setUnreadCount(inbox?.unreadCount ?? 0);
+      setNotifPage(inbox?.page ?? 0);
+      setNotifHasMore(Boolean(inbox?.hasMore));
+      if (items[0]?.id) {
+        lastNotificationIdRef.current = items[0].id;
+      }
+    } catch {
+      // Non-fatal: keep existing inbox state until the next refresh.
+    }
+  }, []);
+
   useEffect(() => {
     if (!me) return;
     let live = true;
     const abort = new AbortController();
+    lastNotificationIdRef.current = null;
 
     Promise.all([
       api.listProjects(),
@@ -324,12 +347,16 @@ export default function App() {
     ])
       .then(([p, t, inbox]) => {
         if (!live) return;
+        const items = inbox?.items || [];
         setProjects(p);
         setTasks(t);
-        setNotifications(inbox?.items || []);
+        setNotifications(items);
         setUnreadCount(inbox?.unreadCount ?? 0);
         setNotifPage(inbox?.page ?? 0);
         setNotifHasMore(Boolean(inbox?.hasMore));
+        if (items[0]?.id) {
+          lastNotificationIdRef.current = items[0].id;
+        }
         loadMembersForProjects(p);
       })
       .catch(() => {
@@ -337,8 +364,12 @@ export default function App() {
       });
 
     api.subscribeNotifications({
+      getLastEventId: () => lastNotificationIdRef.current,
       onNotification: (incoming) => {
         if (!live) return;
+        if (incoming?.id) {
+          lastNotificationIdRef.current = incoming.id;
+        }
         setNotifications((prev) => {
           if (prev.some((n) => n.id === incoming.id)) return prev;
           return [incoming, ...prev].slice(0, 50);
@@ -362,6 +393,23 @@ export default function App() {
         for (const listener of commentListenersRef.current) {
           listener(evt);
         }
+      },
+      onResync: () => {
+        if (!live) return;
+        resyncNotifications();
+      },
+      onReconnect: ({ hadLastEventId }) => {
+        if (!live) return;
+        setStreamReconnectTick((tick) => tick + 1);
+        if (!hadLastEventId) {
+          resyncNotifications();
+        }
+      },
+      onReplaced: () => {
+        if (!live) return;
+        notify('Live updates moved to your newer tab. Refresh to resume in this tab.', {
+          duration: 6000
+        });
       }
     }, abort.signal);
 
@@ -369,7 +417,7 @@ export default function App() {
       live = false;
       abort.abort();
     };
-  }, [me, notify, loadMembersForProjects]);
+  }, [me, notify, loadMembersForProjects, resyncNotifications]);
 
   useEffect(() => {
     try { localStorage.setItem('managable.groupBy', groupBy); } catch {}
@@ -870,6 +918,7 @@ export default function App() {
               me={me}
               conflict={conflictOn === selected.id}
               subscribeCommentEvents={subscribeCommentEvents}
+              streamReconnectTick={streamReconnectTick}
               onConflict={(id) => setConflictOn(id)}
               onQuickStatus={quickStatus}
               onQuickPriority={quickPriority}

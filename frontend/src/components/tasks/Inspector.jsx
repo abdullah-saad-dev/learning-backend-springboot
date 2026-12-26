@@ -105,6 +105,7 @@ export default function Inspector({
   me,
   conflict,
   subscribeCommentEvents,
+  streamReconnectTick = 0,
   onResolve,
   onClose,
   onQuickStatus,
@@ -137,6 +138,7 @@ export default function Inspector({
   const [mentionIdx, setMentionIdx] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const commentInputRef = useRef(null);
+  const prevReconnectTickRef = useRef(streamReconnectTick);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -215,6 +217,30 @@ export default function Inspector({
       }
     });
   }, [subscribeCommentEvents, task.id, project?.id]);
+
+  // Refresh the open task's comments whenever the live stream reconnects after a drop.
+  useEffect(() => {
+    if (streamReconnectTick === prevReconnectTickRef.current) return;
+    prevReconnectTickRef.current = streamReconnectTick;
+    if (!task?.id) return;
+    let live = true;
+    api.listComments(task.id).then((c) => {
+      if (!live) return;
+      if (Array.isArray(c)) {
+        setComments(c);
+        setCommentsPage(0);
+        setCommentsHasMore(false);
+        setCommentsTotal(c.length);
+      } else {
+        const items = c?.items || [];
+        setComments(items);
+        setCommentsPage(c?.page ?? 0);
+        setCommentsHasMore(Boolean(c?.hasMore));
+        setCommentsTotal(typeof c?.totalElements === 'number' ? c.totalElements : items.length);
+      }
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [streamReconnectTick, task.id]);
 
   // Keep relative timestamps fresh (5s while any item is under 1 minute old, otherwise 30s).
   const hasRecentTimestamp = [...comments, ...activity].some((item) => {

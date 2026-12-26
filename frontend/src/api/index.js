@@ -412,13 +412,30 @@ export function subscribeNotifications(handlersOrCallback, signal) {
   const onCommentEvent = typeof handlersOrCallback === 'object'
     ? handlersOrCallback?.onCommentEvent
     : null;
+  const onResync = typeof handlersOrCallback === 'object'
+    ? handlersOrCallback?.onResync
+    : null;
+  const onReconnect = typeof handlersOrCallback === 'object'
+    ? handlersOrCallback?.onReconnect
+    : null;
+  const onReplaced = typeof handlersOrCallback === 'object'
+    ? handlersOrCallback?.onReplaced
+    : null;
+  const getLastEventId = typeof handlersOrCallback === 'object'
+    ? handlersOrCallback?.getLastEventId
+    : null;
   openEventStream('/api/notifications/stream', {
     signal,
+    onReconnect,
+    onReplaced,
+    getLastEventId,
     onEvent: (eventName, data) => {
       if (eventName === 'notification' && data && typeof data === 'object' && onNotification) {
         onNotification(data);
       } else if (eventName === 'task_comment' && data && typeof data === 'object' && onCommentEvent) {
         onCommentEvent(data);
+      } else if (eventName === 'resync' && onResync) {
+        onResync(data);
       }
     }
   });
