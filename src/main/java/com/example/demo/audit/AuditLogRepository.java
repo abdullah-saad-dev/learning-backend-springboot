@@ -2,6 +2,7 @@ package com.example.demo.audit;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -33,4 +34,11 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, UUID> {
                                              @Param("cursorCreatedAt") Instant cursorCreatedAt,
                                              @Param("cursorId") UUID cursorId,
                                              Pageable pageable);
+
+    @Modifying(clearAutomatically = true)
+    @Query("""
+            delete from AuditLog a
+             where a.createdAt < :cutoff
+            """)
+    int deleteCreatedBefore(@Param("cutoff") Instant cutoff);
 }

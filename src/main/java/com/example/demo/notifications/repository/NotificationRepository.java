@@ -96,4 +96,12 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
            and n.archivedAt is null
     """)
     int markAllRead(@Param("recipientId") UUID recipientId, @Param("now") Instant now);
+
+    @Modifying(clearAutomatically = true)
+    @Query("""
+        delete from Notification n
+         where n.archivedAt is not null
+           and n.archivedAt < :cutoff
+    """)
+    int deleteArchivedBefore(@Param("cutoff") Instant cutoff);
 }

@@ -1,9 +1,14 @@
 package com.example.demo.outbox;
 
 import com.example.demo.PostgresTestContainer;
+import com.example.demo.audit.AuditLog;
+import com.example.demo.audit.AuditLogRepository;
 import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.RefreshTokenRepository;
 import com.example.demo.auth.service.SweepingService;
+import com.example.demo.notifications.entity.Notification;
+import com.example.demo.notifications.enums.NotificationType;
+import com.example.demo.notifications.repository.NotificationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
@@ -49,6 +54,10 @@ class OutboxRelayServiceTest {
     @Autowired
     private EmailVerificationOtpRepository otpRepository;
     @Autowired
+    private NotificationRepository notificationRepository;
+    @Autowired
+    private AuditLogRepository auditLogRepository;
+    @Autowired
     private TransactionTemplate transactionTemplate;
     @Autowired
     private JdbcTemplate jdbc;
@@ -63,7 +72,7 @@ class OutboxRelayServiceTest {
 
     @BeforeEach
     void setUp() {
-        jdbc.execute("truncate table outbox_events, refresh_tokens, email_verification_otps cascade");
+        jdbc.execute("truncate table outbox_events, notifications, audit_logs, refresh_tokens, email_verification_otps, users cascade");
         clock = new MutableClock(START_TIME);
         sentMessages = new ArrayList<>();
         nextMailError = null;
@@ -183,10 +192,14 @@ class OutboxRelayServiceTest {
                 refreshTokenRepository,
                 otpRepository,
                 outboxEventRepository,
+                notificationRepository,
+                auditLogRepository,
                 jdbc,
                 clock,
                 Duration.ofHours(24),
-                Duration.ofDays(7)
+                Duration.ofDays(7),
+                Duration.ofDays(90),
+                Duration.ofDays(180)
         );
         transactionTemplate.executeWithoutResult(status -> sweepingService.sweep());
 
@@ -195,6 +208,48 @@ class OutboxRelayServiceTest {
         assertThat(outboxEventRepository.findById(freshSent.getId())).isPresent();
         assertThat(outboxEventRepository.findById(recentFailed.getId())).isPresent();
         assertThat(outboxEventRepository.findById(pending.getId())).isPresent();
+    }
+
+    @Test
+    void sweepingServicePurgesArchivedNotificationsAfter90dAndAuditLogsAfter180d() {
+        UUID userId = UUID.randomUUID();
+        jdbc.update("""
+                insert into users (id, username, email, password_hash, role, enabled)
+                values (?, 'sweepuser', 'sweep@example.com', 'x', 'USER', true)""", userId);
+
+        Notification oldArchived = insertNotification(
+                userId, START_TIME.minus(Duration.ofDays(120)), null, START_TIME.minus(Duration.ofDays(91)));
+        Notification recentArchived = insertNotification(
+                userId, START_TIME.minus(Duration.ofDays(60)), null, START_TIME.minus(Duration.ofDays(30)));
+        Notification oldUnarchivedRead = insertNotification(
+                userId, START_TIME.minus(Duration.ofDays(120)), START_TIME.minus(Duration.ofDays(119)), null);
+        Notification oldUnarchivedUnread = insertNotification(
+                userId, START_TIME.minus(Duration.ofDays(120)), null, null);
+
+        AuditLog oldAudit = insertAuditLog(START_TIME.minus(Duration.ofDays(181)));
+        AuditLog recentAudit = insertAuditLog(START_TIME.minus(Duration.ofDays(60)));
+
+        SweepingService sweepingService = new SweepingService(
+                refreshTokenRepository,
+                otpRepository,
+                outboxEventRepository,
+                notificationRepository,
+                auditLogRepository,
+                jdbc,
+                clock,
+                Duration.ofHours(24),
+                Duration.ofDays(7),
+                Duration.ofDays(90),
+                Duration.ofDays(180)
+        );
+        transactionTemplate.executeWithoutResult(status -> sweepingService.sweep());
+
+        assertThat(notificationRepository.findById(oldArchived.getId())).isEmpty();
+        assertThat(notificationRepository.findById(recentArchived.getId())).isPresent();
+        assertThat(notificationRepository.findById(oldUnarchivedRead.getId())).isPresent();
+        assertThat(notificationRepository.findById(oldUnarchivedUnread.getId())).isPresent();
+        assertThat(auditLogRepository.findById(oldAudit.getId())).isEmpty();
+        assertThat(auditLogRepository.findById(recentAudit.getId())).isPresent();
     }
 
     @Test
@@ -261,6 +316,29 @@ class OutboxRelayServiceTest {
                 .requestId("req-outbox")
                 .createdAt(START_TIME)
                 .processedAt(processedAt)
+                .build());
+    }
+
+    private Notification insertNotification(UUID recipientId, Instant createdAt, Instant readAt, Instant archivedAt) {
+        return notificationRepository.saveAndFlush(Notification.builder()
+                .recipientId(recipientId)
+                .type(NotificationType.TASK_ASSIGNED)
+                .title("Test notification")
+                .body("body")
+                .createdAt(createdAt)
+                .readAt(readAt)
+                .archivedAt(archivedAt)
+                .build());
+    }
+
+    private AuditLog insertAuditLog(Instant createdAt) {
+        return auditLogRepository.saveAndFlush(AuditLog.builder()
+                .action("TASK_UPDATED")
+                .entityType("TASK")
+                .entityId(UUID.randomUUID())
+                .actorId(UUID.randomUUID())
+                .changes(Map.of("title", "test"))
+                .createdAt(createdAt)
                 .build());
     }
 
