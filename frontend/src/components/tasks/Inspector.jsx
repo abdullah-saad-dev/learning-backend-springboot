@@ -125,9 +125,8 @@ export default function Inspector({
   const [members, setMembers] = useState([]);
   const [activity, setActivity] = useState([]);
   const [comments, setComments] = useState([]);
-  const [commentsPage, setCommentsPage] = useState(0);
+  const [commentsCursor, setCommentsCursor] = useState(null);
   const [commentsHasMore, setCommentsHasMore] = useState(false);
-  const [commentsTotal, setCommentsTotal] = useState(0);
   const [loadingOlderComments, setLoadingOlderComments] = useState(false);
   const [bottomTab, setBottomTab] = useState('comments');
   const [commentBody, setCommentBody] = useState('');
@@ -169,23 +168,21 @@ export default function Inspector({
     let live = true;
     Promise.all([
       api.listMembers(project.id).catch(() => []),
-      api.listActivity(project.id).catch(() => []),
-      api.listComments(task.id).catch(() => [])
+      api.listActivity(project.id).catch(() => ({ items: [] })),
+      api.listComments(task.id).catch(() => ({ items: [], nextCursor: null, hasMore: false }))
     ]).then(([m, a, c]) => {
       if (!live) return;
       setMembers(m || []);
-      setActivity(a || []);
+      setActivity(Array.isArray(a) ? a : (a?.items || []));
       if (Array.isArray(c)) {
         setComments(c);
-        setCommentsPage(0);
+        setCommentsCursor(null);
         setCommentsHasMore(false);
-        setCommentsTotal(c.length);
       } else {
         const items = c?.items || [];
         setComments(items);
-        setCommentsPage(c?.page ?? 0);
+        setCommentsCursor(c?.nextCursor || null);
         setCommentsHasMore(Boolean(c?.hasMore));
-        setCommentsTotal(typeof c?.totalElements === 'number' ? c.totalElements : items.length);
       }
     });
     return () => { live = false; };
@@ -199,20 +196,17 @@ export default function Inspector({
       if (evt.action === 'CREATED' && evt.comment) {
         setComments((prev) => {
           if (prev.some((c) => c.id === evt.comment.id)) return prev;
-          setCommentsTotal((t) => t + 1);
           return [...prev, evt.comment];
         });
       } else if (evt.action === 'UPDATED' && evt.comment) {
         setComments((prev) => prev.map((c) => (c.id === evt.comment.id ? { ...c, ...evt.comment } : c)));
       } else if (evt.action === 'DELETED' && evt.commentId) {
-        setComments((prev) => {
-          if (!prev.some((c) => c.id === evt.commentId)) return prev;
-          setCommentsTotal((t) => Math.max(0, t - 1));
-          return prev.filter((c) => c.id !== evt.commentId);
-        });
+        setComments((prev) => prev.filter((c) => c.id !== evt.commentId));
         setEditingCommentId((curr) => (curr === evt.commentId ? null : curr));
         if (project?.id) {
-          api.listActivity(project.id).then((a) => setActivity(a || [])).catch(() => {});
+          api.listActivity(project.id)
+            .then((a) => setActivity(Array.isArray(a) ? a : (a?.items || [])))
+            .catch(() => {});
         }
       }
     });
@@ -228,15 +222,13 @@ export default function Inspector({
       if (!live) return;
       if (Array.isArray(c)) {
         setComments(c);
-        setCommentsPage(0);
+        setCommentsCursor(null);
         setCommentsHasMore(false);
-        setCommentsTotal(c.length);
       } else {
         const items = c?.items || [];
         setComments(items);
-        setCommentsPage(c?.page ?? 0);
+        setCommentsCursor(c?.nextCursor || null);
         setCommentsHasMore(Boolean(c?.hasMore));
-        setCommentsTotal(typeof c?.totalElements === 'number' ? c.totalElements : items.length);
       }
     }).catch(() => {});
     return () => { live = false; };
@@ -289,7 +281,6 @@ export default function Inspector({
       const created = await api.createComment(task.id, trimmed);
       setComments((prev) => {
         if (prev.some((c) => c.id === created.id)) return prev;
-        setCommentsTotal((t) => t + 1);
         return [...prev, created];
       });
       setCommentBody('');
@@ -320,13 +311,11 @@ export default function Inspector({
     try {
       const target = comments.find((c) => c.id === commentId);
       await api.deleteComment(task.id, commentId);
-      setComments((prev) => {
-        if (!prev.some((c) => c.id === commentId)) return prev;
-        setCommentsTotal((t) => Math.max(0, t - 1));
-        return prev.filter((c) => c.id !== commentId);
-      });
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
       if (target && target.authorId !== me?.id && project?.id) {
-        api.listActivity(project.id).then((a) => setActivity(a || [])).catch(() => {});
+        api.listActivity(project.id)
+          .then((a) => setActivity(Array.isArray(a) ? a : (a?.items || [])))
+          .catch(() => {});
       }
     } catch (err) {
       setError(err.detail || 'Could not delete comment.');
@@ -334,22 +323,19 @@ export default function Inspector({
   }
 
   async function loadOlderComments() {
-    if (loadingOlderComments || !commentsHasMore) return;
+    if (loadingOlderComments || !commentsHasMore || !commentsCursor) return;
     setLoadingOlderComments(true);
     setError(null);
     try {
-      const next = await api.listComments(task.id, { page: commentsPage + 1 });
+      const next = await api.listComments(task.id, { cursor: commentsCursor });
       const olderItems = Array.isArray(next) ? next : (next?.items || []);
       setComments((prev) => {
         const seen = new Set(prev.map((c) => c.id));
         const prepended = olderItems.filter((c) => !seen.has(c.id));
         return [...prepended, ...prev];
       });
-      setCommentsPage(next?.page ?? commentsPage + 1);
+      setCommentsCursor(next?.nextCursor || null);
       setCommentsHasMore(Boolean(next?.hasMore));
-      if (typeof next?.totalElements === 'number') {
-        setCommentsTotal(next.totalElements);
-      }
     } catch (err) {
       setError(err.detail || 'Could not load older comments.');
     } finally {
@@ -644,7 +630,11 @@ export default function Inspector({
           >
             <CommentIcon size={12} />
             <span>Comments</span>
-            {commentsTotal > 0 && <span className="pill-tab-count">{commentsTotal}</span>}
+            {comments.length > 0 && (
+              <span className="pill-tab-count">
+                {comments.length}{commentsHasMore ? '+' : ''}
+              </span>
+            )}
           </button>
           <button
             type="button"

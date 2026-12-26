@@ -303,26 +303,34 @@ export async function updateMemberRole(projectId, userId, role) {
 }
 
 /**
- * REAL — GET /api/projects/{id}/activity
- * [{ id, action, entityType, entityId, actorId, changes, createdAt }]
+ * REAL — GET /api/projects/{id}/activity?cursor=&size=
+ * { items: [{ id, action, entityType, entityId, actorId, changes, createdAt }], size, nextCursor, hasMore }
  */
-export async function listActivity(projectId) {
-  if (!USE_LIVE_API) { await wait(200); return []; }
-  return http(`/api/projects/${projectId}/activity`);
+export async function listActivity(projectId, { cursor, size } = {}) {
+  if (!USE_LIVE_API) {
+    await wait(200);
+    return { items: [], size: size || 20, nextCursor: null, hasMore: false };
+  }
+  const q = new URLSearchParams();
+  if (cursor) q.set('cursor', cursor);
+  if (size !== undefined && size !== null) q.set('size', String(size));
+  const qs = q.toString();
+  return http(`/api/projects/${projectId}/activity${qs ? `?${qs}` : ''}`);
 }
 
 /* ── Comments ───────────────────────────────────────────────────────── */
 
-/** REAL — GET /api/tasks/{taskId}/comments?page=&size= */
-export async function listComments(taskId, { page = 0, size } = {}) {
+/** REAL — GET /api/tasks/{taskId}/comments?cursor=&size= */
+export async function listComments(taskId, { cursor, size } = {}) {
   if (!USE_LIVE_API) {
     await wait(120);
-    return { items: [], page: 0, size: size || 20, totalElements: 0, totalPages: 0, hasMore: false };
+    return { items: [], size: size || 20, nextCursor: null, hasMore: false };
   }
   const q = new URLSearchParams();
-  q.set('page', String(page));
+  if (cursor) q.set('cursor', cursor);
   if (size !== undefined && size !== null) q.set('size', String(size));
-  return http(`/api/tasks/${taskId}/comments?${q.toString()}`);
+  const qs = q.toString();
+  return http(`/api/tasks/${taskId}/comments${qs ? `?${qs}` : ''}`);
 }
 
 /** REAL — POST /api/tasks/{taskId}/comments { body } */
@@ -366,17 +374,18 @@ export async function deleteComment(taskId, commentId) {
 
 /* ── Notifications / Inbox (SSE) ────────────────────────────────────── */
 
-/** REAL — GET /api/notifications?page=&size=&unreadOnly= → { items, unreadCount, page, size, totalElements, totalPages, hasMore } */
-export async function listNotifications({ page = 0, size, unreadOnly = false } = {}) {
+/** REAL — GET /api/notifications?cursor=&size=&unreadOnly= → { items, unreadCount, size, nextCursor, hasMore } */
+export async function listNotifications({ cursor, size, unreadOnly = false } = {}) {
   if (!USE_LIVE_API) {
     await wait(120);
-    return { items: [], unreadCount: 0, page: 0, size: size || 20, totalElements: 0, totalPages: 0, hasMore: false };
+    return { items: [], unreadCount: 0, size: size || 20, nextCursor: null, hasMore: false };
   }
   const q = new URLSearchParams();
-  q.set('page', String(page));
+  if (cursor) q.set('cursor', cursor);
   if (size !== undefined && size !== null) q.set('size', String(size));
   if (unreadOnly) q.set('unreadOnly', 'true');
-  return http(`/api/notifications?${q.toString()}`);
+  const qs = q.toString();
+  return http(`/api/notifications${qs ? `?${qs}` : ''}`);
 }
 
 /** REAL — PATCH /api/notifications/{id}/read */

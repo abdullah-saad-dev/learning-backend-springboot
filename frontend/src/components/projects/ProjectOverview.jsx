@@ -72,6 +72,9 @@ export default function ProjectOverview({
 
   const [description, setDescription] = useState(project.description || '');
   const [activity, setActivity] = useState([]);
+  const [activityCursor, setActivityCursor] = useState(null);
+  const [activityHasMore, setActivityHasMore] = useState(false);
+  const [loadingMoreActivity, setLoadingMoreActivity] = useState(false);
   const [savingDesc, setSavingDesc] = useState(false);
 
   useEffect(() => {
@@ -81,10 +84,38 @@ export default function ProjectOverview({
   useEffect(() => {
     let live = true;
     api.listActivity(project.id)
-      .then((a) => { if (live) setActivity(a || []); })
-      .catch(() => { if (live) setActivity([]); });
+      .then((a) => {
+        if (!live) return;
+        const items = Array.isArray(a) ? a : (a?.items || []);
+        setActivity(items);
+        setActivityCursor(a?.nextCursor || null);
+        setActivityHasMore(Boolean(a?.hasMore));
+      })
+      .catch(() => {
+        if (!live) return;
+        setActivity([]);
+        setActivityCursor(null);
+        setActivityHasMore(false);
+      });
     return () => { live = false; };
-  }, [project.id, project.version, tasks.length]);
+  }, [project.id, project.version]);
+
+  async function loadOlderActivity() {
+    if (loadingMoreActivity || !activityHasMore || !activityCursor) return;
+    setLoadingMoreActivity(true);
+    try {
+      const next = await api.listActivity(project.id, { cursor: activityCursor });
+      const older = Array.isArray(next) ? next : (next?.items || []);
+      setActivity((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...older.filter((x) => !seen.has(x.id))];
+      });
+      setActivityCursor(next?.nextCursor || null);
+      setActivityHasMore(Boolean(next?.hasMore));
+    } finally {
+      setLoadingMoreActivity(false);
+    }
+  }
 
   const projectTasks = tasks.filter((t) => t.projectId === project.id);
   const scopeCount = projectTasks.length;
@@ -130,21 +161,35 @@ export default function ProjectOverview({
           {activity.length === 0 ? (
             <p className="muted-copy">No activity recorded for this project yet.</p>
           ) : (
-            <ol className="timeline wide">
-              {activity.map((item) => {
-                const actor = members.find((m) => m.id === item.actorId);
-                return (
-                  <li key={item.id} className="timeline-item">
-                    <i className="timeline-dot" aria-hidden="true" />
-                    <div className="timeline-copy">
-                      <b>{actor ? actor.username : 'Member'}</b>{' '}
-                      <span>{formatActivityMessage(item)}</span>
-                      <div className="timeline-time">{fmtDate(item.createdAt)}</div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
+            <>
+              <ol className="timeline wide">
+                {activity.map((item) => {
+                  const actor = members.find((m) => m.id === item.actorId);
+                  return (
+                    <li key={item.id} className="timeline-item">
+                      <i className="timeline-dot" aria-hidden="true" />
+                      <div className="timeline-copy">
+                        <b>{actor ? actor.username : 'Member'}</b>{' '}
+                        <span>{formatActivityMessage(item)}</span>
+                        <div className="timeline-time">{fmtDate(item.createdAt)}</div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              {activityHasMore && (
+                <div className="list-load-more">
+                  <button
+                    type="button"
+                    className="btn-ghost-clean bordered"
+                    disabled={loadingMoreActivity}
+                    onClick={loadOlderActivity}
+                  >
+                    {loadingMoreActivity ? 'Loading…' : 'Load older activity'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

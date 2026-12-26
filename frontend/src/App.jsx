@@ -58,7 +58,7 @@ export default function App() {
   const [membersByProject, setMembersByProject] = useState({});
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [notifPage, setNotifPage] = useState(0);
+  const [notifCursor, setNotifCursor] = useState(null);
   const [notifHasMore, setNotifHasMore] = useState(false);
   const [notifLoadingMore, setNotifLoadingMore] = useState(false);
   const [inboxFilter, setInboxFilter] = useState('all');
@@ -324,7 +324,7 @@ export default function App() {
       const items = inbox?.items || [];
       setNotifications(items);
       setUnreadCount(inbox?.unreadCount ?? 0);
-      setNotifPage(inbox?.page ?? 0);
+      setNotifCursor(inbox?.nextCursor || null);
       setNotifHasMore(Boolean(inbox?.hasMore));
       if (items[0]?.id) {
         lastNotificationIdRef.current = items[0].id;
@@ -352,7 +352,7 @@ export default function App() {
         setTasks(t);
         setNotifications(items);
         setUnreadCount(inbox?.unreadCount ?? 0);
-        setNotifPage(inbox?.page ?? 0);
+        setNotifCursor(inbox?.nextCursor || null);
         setNotifHasMore(Boolean(inbox?.hasMore));
         if (items[0]?.id) {
           lastNotificationIdRef.current = items[0].id;
@@ -661,24 +661,27 @@ export default function App() {
   }, [projects.length, notify]);
 
   const handleLoadMoreNotifications = useCallback(async () => {
-    if (notifLoadingMore || !notifHasMore) return;
+    if (notifLoadingMore || !notifHasMore || !notifCursor) return;
     setNotifLoadingMore(true);
     try {
-      const next = await api.listNotifications({ page: notifPage + 1 });
+      const next = await api.listNotifications({
+        cursor: notifCursor,
+        unreadOnly: inboxFilterRef.current === 'unread'
+      });
       setNotifications((prev) => {
         const seen = new Set(prev.map((n) => n.id));
         const appended = (next?.items || []).filter((n) => !seen.has(n.id));
         return [...prev, ...appended];
       });
       if (typeof next?.unreadCount === 'number') setUnreadCount(next.unreadCount);
-      setNotifPage(next?.page ?? notifPage + 1);
+      setNotifCursor(next?.nextCursor || null);
       setNotifHasMore(Boolean(next?.hasMore));
     } catch {
       notify('Could not load older notifications.');
     } finally {
       setNotifLoadingMore(false);
     }
-  }, [notifLoadingMore, notifHasMore, notifPage, notify]);
+  }, [notifLoadingMore, notifHasMore, notifCursor, notify]);
 
   const handleToggleNotificationRead = useCallback(async (item) => {
     const nextRead = !item.read;
@@ -774,7 +777,7 @@ export default function App() {
     setTasks([]);
     setNotifications([]);
     setUnreadCount(0);
-    setNotifPage(0);
+    setNotifCursor(null);
     setNotifHasMore(false);
     setNotifLoadingMore(false);
     setSelectedId(null);
