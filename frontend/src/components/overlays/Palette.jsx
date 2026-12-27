@@ -1,8 +1,27 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import * as api from '../../api/index.js';
 import { isLead, roleClass } from '../../lib/roles.js';
-import { renderHighlightedText } from '../../lib/highlight.jsx';
-import { ProjectCubeIcon, StatusIcon, CommentIcon } from '../Icon.jsx';
+import { statusMeta } from '../../lib/tasks.js';
+import { dueLabel, isOverdue } from '../../lib/dates.js';
+import {
+  renderHighlightedText,
+  hasMatchInText,
+  excerptAroundMatch
+} from '../../lib/highlight.jsx';
+import {
+  SearchIcon,
+  CloseIcon,
+  ProjectCubeIcon,
+  StatusIcon,
+  CommentIcon
+} from '../Icon.jsx';
+
+const TABS = [
+  { key: 'all', label: 'All' },
+  { key: 'projects', label: 'Projects' },
+  { key: 'tasks', label: 'Tasks' },
+  { key: 'comments', label: 'Comments' }
+];
 
 const GROUP_TITLES = {
   projects: 'Projects',
@@ -11,28 +30,28 @@ const GROUP_TITLES = {
   actions: 'Actions'
 };
 
-function hasDirectTextMatch(text, query) {
-  if (!text || !query) return false;
-  const hay = text.toLowerCase();
-  const words = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
-  if (words.length === 0) return hay.includes(query.toLowerCase());
-  return words.some((w) => hay.includes(w));
-}
+const PREFIX_RE = /^(projects?|tasks?|comments?):\s*(.*)$/i;
 
-function detailsExcerpt(details, query) {
-  if (!details) return '';
-  const flat = details.replace(/\s+/g, ' ').trim();
-  if (!flat) return '';
-  const lower = flat.toLowerCase();
-  const words = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
-  let idx = -1;
-  for (const w of words) {
-    const found = lower.indexOf(w);
-    if (found !== -1 && (idx === -1 || found < idx)) idx = found;
+function parseInput(raw, activeTab) {
+  const match = raw.match(PREFIX_RE);
+  if (match) {
+    const token = match[1].toLowerCase();
+    const prefixTab = token.startsWith('project')
+      ? 'projects'
+      : token.startsWith('task')
+        ? 'tasks'
+        : 'comments';
+    return {
+      effectiveTab: prefixTab,
+      effectiveQuery: match[2].trim(),
+      hasPrefix: true
+    };
   }
-  if (idx <= 30) return flat.slice(0, 140);
-  const start = Math.max(0, idx - 24);
-  return `…${flat.slice(start, start + 130)}`;
+  return {
+    effectiveTab: activeTab,
+    effectiveQuery: raw.trim(),
+    hasPrefix: false
+  };
 }
 
 export default function Palette({
@@ -47,31 +66,37 @@ export default function Palette({
   onLogout
 }) {
   const [query, setQuery] = useState('');
+  const [tab, setTab] = useState('all');
   const [active, setActive] = useState(0);
   const [remoteState, setRemoteState] = useState({ query: '', projects: [], tasks: [], comments: [] });
-  const input = useRef(null);
+  const inputRef = useRef(null);
+  const activeBtnRef = useRef(null);
 
-  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => { inputRef.current?.focus(); }, []);
+
+  const { effectiveTab, effectiveQuery, hasPrefix } = useMemo(
+    () => parseInput(query, tab),
+    [query, tab]
+  );
 
   // Debounced (500ms) server-side hybrid search across projects, tasks, and comments
   // with AbortController cancellation so stale requests never overwrite newer typing.
   useEffect(() => {
-    const needle = query.trim();
-    if (!needle) {
+    if (!effectiveQuery) {
       setRemoteState({ query: '', projects: [], tasks: [], comments: [] });
       return;
     }
     const abort = new AbortController();
     const timer = setTimeout(() => {
       Promise.all([
-        api.listProjectsPage({ name: needle, page: 0, size: 5, signal: abort.signal })
+        api.listProjectsPage({ name: effectiveQuery, page: 0, size: 6, signal: abort.signal })
           .then((res) => (Array.isArray(res) ? res : (res?.content || [])))
           .catch((err) => {
             if (err?.name === 'AbortError') throw err;
             return [];
           }),
         onSelectTask
-          ? api.listTasksPage({ q: needle, page: 0, size: 6, signal: abort.signal })
+          ? api.listTasksPage({ q: effectiveQuery, page: 0, size: 8, signal: abort.signal })
               .then((res) => (Array.isArray(res) ? res : (res?.content || [])))
               .catch((err) => {
                 if (err?.name === 'AbortError') throw err;
@@ -79,7 +104,7 @@ export default function Palette({
               })
           : Promise.resolve([]),
         onSelectComment
-          ? api.searchComments({ q: needle, size: 5, signal: abort.signal })
+          ? api.searchComments({ q: effectiveQuery, size: 6, signal: abort.signal })
               .then((res) => (Array.isArray(res) ? res : (res?.items || [])))
               .catch((err) => {
                 if (err?.name === 'AbortError') throw err;
@@ -90,7 +115,7 @@ export default function Palette({
         .then(([nextProjects, nextTasks, nextComments]) => {
           if (abort.signal.aborted) return;
           setRemoteState({
-            query: needle,
+            query: effectiveQuery,
             projects: nextProjects,
             tasks: nextTasks,
             comments: nextComments
@@ -104,12 +129,21 @@ export default function Palette({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, onSelectTask, onSelectComment]);
+  }, [effectiveQuery, onSelectTask, onSelectComment]);
 
-  const items = useMemo(() => {
-    const trimmed = query.trim();
-    const needle = trimmed.toLowerCase();
-    const hasFreshRemote = Boolean(trimmed && remoteState.query === trimmed);
+  const { allItemsByGroup, tabCounts } = useMemo(() => {
+    const needle = effectiveQuery.toLowerCase();
+    const hasFreshRemote = Boolean(effectiveQuery && remoteState.query === effectiveQuery);
+
+    const projectLookup = {};
+    for (const p of projects) {
+      if (p?.id) projectLookup[p.id] = p;
+    }
+    if (hasFreshRemote) {
+      for (const p of remoteState.projects) {
+        if (p?.id && !projectLookup[p.id]) projectLookup[p.id] = p;
+      }
+    }
 
     // 1. Projects (always first)
     const matchedProjects = [];
@@ -138,96 +172,151 @@ export default function Palette({
         }
       }
     } else {
+      const cap = effectiveTab === 'projects' ? projects.length : 6;
       for (const p of projects) {
         if (!p || seenProjects.has(p.id)) continue;
         seenProjects.add(p.id);
         matchedProjects.push(p);
+        if (matchedProjects.length >= cap) break;
       }
     }
 
-    const projectItems = matchedProjects.map((p) => ({
-      key: `project-${p.id}`,
-      group: 'projects',
-      project: p,
-      query: trimmed,
-      cat: isLead(p.role) ? 'Lead' : 'Member',
-      run: () => onView({ type: 'project', id: p.id })
-    }));
+    const projectItems = matchedProjects.map((p) => {
+      const descMatched = Boolean(
+        effectiveQuery
+        && p.description
+        && (
+          hasMatchInText(p.description, effectiveQuery)
+          || (!hasMatchInText(p.name, effectiveQuery) && !hasMatchInText(p.keyPrefix, effectiveQuery))
+        )
+      );
+      return {
+        key: `project-${p.id}`,
+        group: 'projects',
+        project: p,
+        query: effectiveQuery,
+        descExcerpt: descMatched ? excerptAroundMatch(p.description, effectiveQuery, 140) : '',
+        pill: 'Project',
+        run: () => onView({ type: 'project', id: p.id })
+      };
+    });
 
-    // 2. Tasks (second, when searching)
+    // 2. Tasks (second)
     const taskItems = [];
-    if (needle && onSelectTask) {
+    if (onSelectTask) {
       const matchedTasks = [];
       const seenTasks = new Set();
-      // Trust ranked server hits without re-filtering by title/key so details, stemming,
-      // and typo matches stay visible; merge local matches behind them for 0ms preview.
-      if (hasFreshRemote) {
-        for (const t of remoteState.tasks) {
+      if (needle) {
+        // Keep all ranked server hits without client re-filtering so details, stemming,
+        // and typo matches stay visible; merge local matches behind them for 0ms preview.
+        if (hasFreshRemote) {
+          for (const t of remoteState.tasks) {
+            if (!t || seenTasks.has(t.id)) continue;
+            seenTasks.add(t.id);
+            matchedTasks.push(t);
+            if (matchedTasks.length >= 8) break;
+          }
+        }
+        if (matchedTasks.length < 8) {
+          for (const t of tasks) {
+            if (!t || seenTasks.has(t.id)) continue;
+            if (
+              t.title?.toLowerCase().includes(needle)
+              || t.taskKey?.toLowerCase().includes(needle)
+              || t.details?.toLowerCase().includes(needle)
+            ) {
+              seenTasks.add(t.id);
+              matchedTasks.push(t);
+            }
+            if (matchedTasks.length >= 8) break;
+          }
+        }
+      } else if (effectiveTab === 'tasks') {
+        for (const t of tasks) {
           if (!t || seenTasks.has(t.id)) continue;
           seenTasks.add(t.id);
           matchedTasks.push(t);
-          if (matchedTasks.length >= 6) break;
+          if (matchedTasks.length >= 8) break;
         }
       }
-      if (matchedTasks.length < 6) {
-        for (const t of tasks) {
-          if (!t || seenTasks.has(t.id)) continue;
-          if (
-            t.title?.toLowerCase().includes(needle)
-            || t.taskKey?.toLowerCase().includes(needle)
-            || t.details?.toLowerCase().includes(needle)
-          ) {
-            seenTasks.add(t.id);
-            matchedTasks.push(t);
-          }
-          if (matchedTasks.length >= 6) break;
-        }
-      }
+
       for (const t of matchedTasks) {
-        const showDetails = Boolean(
-          t.details
-          && !hasDirectTextMatch(t.title, trimmed)
-          && !hasDirectTextMatch(t.taskKey, trimmed)
+        const descMatched = Boolean(
+          effectiveQuery
+          && t.details
+          && (
+            hasMatchInText(t.details, effectiveQuery)
+            || (!hasMatchInText(t.title, effectiveQuery) && !hasMatchInText(t.taskKey, effectiveQuery))
+          )
         );
+        const parentProject = projectLookup[t.projectId];
         taskItems.push({
           key: `task-${t.id}`,
           group: 'tasks',
           task: t,
-          query: trimmed,
-          sub: showDetails ? detailsExcerpt(t.details, trimmed) : '',
-          cat: 'Task',
+          parentProjectName: parentProject?.name || '',
+          query: effectiveQuery,
+          descExcerpt: descMatched ? excerptAroundMatch(t.details, effectiveQuery, 150) : '',
+          pill: 'Task',
           run: () => onSelectTask(t)
         });
       }
     }
 
-    // 3. Comments (third, when searching and fresh server hits arrive)
+    // 3. Comments (third)
     const commentItems = (hasFreshRemote && onSelectComment ? remoteState.comments : [])
-      .slice(0, 5)
+      .slice(0, 6)
       .map((c) => ({
         key: `comment-${c.commentId}`,
         group: 'comments',
         comment: c,
-        query: trimmed,
-        cat: 'Comment',
-        run: () => onSelectComment(c, trimmed)
+        query: effectiveQuery,
+        pill: 'Comment',
+        run: () => onSelectComment(c, effectiveQuery)
       }));
 
-    // 4. Actions (always last, separated cleanly from Projects)
+    // 4. Actions (last, shown only on All tab)
     const actionsBase = [
-      { key: 'new-task', group: 'actions', label: 'Create new task', cat: 'Action', run: () => onNewTask?.() },
-      { key: 'new-project', group: 'actions', label: 'Create new project', cat: 'Action', run: () => onNewProject?.() },
-      { key: 'mine', group: 'actions', label: 'My tasks', cat: 'Go', run: () => onView({ type: 'mine' }) },
-      { key: 'all', group: 'actions', label: 'Everything', cat: 'Go', run: () => onView({ type: 'all' }) },
-      { key: 'out', group: 'actions', label: 'Log out of this device', cat: 'Account', run: () => onLogout('this') },
-      { key: 'outall', group: 'actions', label: 'Log out of all devices', cat: 'Account', run: () => onLogout('all') }
+      { key: 'new-task', group: 'actions', label: 'Create new task', pill: 'Action', run: () => onNewTask?.() },
+      { key: 'new-project', group: 'actions', label: 'Create new project', pill: 'Action', run: () => onNewProject?.() },
+      { key: 'mine', group: 'actions', label: 'My tasks', pill: 'Go', run: () => onView({ type: 'mine' }) },
+      { key: 'all', group: 'actions', label: 'Everything', pill: 'Go', run: () => onView({ type: 'all' }) },
+      { key: 'out', group: 'actions', label: 'Log out of this device', pill: 'Account', run: () => onLogout('this') },
+      { key: 'outall', group: 'actions', label: 'Log out of all devices', pill: 'Account', run: () => onLogout('all') }
     ];
     const actionItems = needle
       ? actionsBase.filter((x) => x.label.toLowerCase().includes(needle))
       : actionsBase;
 
-    return [...projectItems, ...taskItems, ...commentItems, ...actionItems];
-  }, [query, projects, tasks, remoteState, onView, onSelectTask, onSelectComment, onNewTask, onNewProject, onLogout]);
+    const counts = {
+      projects: projectItems.length,
+      tasks: taskItems.length,
+      comments: commentItems.length,
+      all: projectItems.length + taskItems.length + commentItems.length + actionItems.length
+    };
+
+    return {
+      allItemsByGroup: {
+        projects: projectItems,
+        tasks: taskItems,
+        comments: commentItems,
+        actions: actionItems
+      },
+      tabCounts: counts
+    };
+  }, [effectiveQuery, effectiveTab, projects, tasks, remoteState, onView, onSelectTask, onSelectComment, onNewTask, onNewProject, onLogout]);
+
+  const items = useMemo(() => {
+    if (effectiveTab === 'projects') return allItemsByGroup.projects;
+    if (effectiveTab === 'tasks') return allItemsByGroup.tasks;
+    if (effectiveTab === 'comments') return allItemsByGroup.comments;
+    return [
+      ...allItemsByGroup.projects,
+      ...allItemsByGroup.tasks,
+      ...allItemsByGroup.comments,
+      ...allItemsByGroup.actions
+    ];
+  }, [effectiveTab, allItemsByGroup]);
 
   const groupCounts = useMemo(() => {
     const counts = { projects: 0, tasks: 0, comments: 0, actions: 0 };
@@ -237,12 +326,32 @@ export default function Palette({
     return counts;
   }, [items]);
 
-  useEffect(() => { setActive(0); }, [query]);
+  useEffect(() => { setActive(0); }, [effectiveQuery, effectiveTab]);
+
+  useEffect(() => {
+    activeBtnRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  function selectTab(nextTab) {
+    setTab(nextTab);
+    if (hasPrefix) {
+      setQuery(effectiveQuery);
+    }
+    inputRef.current?.focus();
+  }
 
   function onKeyDown(e) {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const idx = TABS.findIndex((t) => t.key === effectiveTab);
+      const step = e.shiftKey ? -1 : 1;
+      const next = TABS[(idx + step + TABS.length) % TABS.length];
+      selectTab(next.key);
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActive((n) => Math.min(n + 1, items.length - 1));
+      setActive((n) => Math.min(n + 1, Math.max(0, items.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActive((n) => Math.max(n - 1, 0));
@@ -255,22 +364,69 @@ export default function Palette({
     }
   }
 
+  const emptyMessage = effectiveQuery
+    ? `No ${effectiveTab === 'all' ? 'results' : effectiveTab} match “${effectiveQuery}”.`
+    : (effectiveTab === 'comments'
+      ? 'Type to search across task comments.'
+      : `No ${effectiveTab === 'all' ? 'items' : effectiveTab} to show yet.`);
+
   return (
     <div className="scrim top" onClick={onClose}>
-      <div className="sheet palette" role="dialog" aria-modal="true" aria-label="Command palette"
+      <div className="sheet palette" role="dialog" aria-modal="true" aria-label="Search workspace"
            onClick={(e) => e.stopPropagation()}>
-        <input ref={input} value={query} aria-label="Command"
-               placeholder="Search projects, tasks, comments, or commands…"
-               onChange={(e) => setQuery(e.target.value)} onKeyDown={onKeyDown} />
+        <div className="palette-input-wrap">
+          <SearchIcon size={15} />
+          <input
+            ref={inputRef}
+            value={query}
+            aria-label="Search workspace"
+            placeholder="Search projects, tasks, comments, or commands…"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          {query && (
+            <button
+              type="button"
+              className="palette-clear"
+              aria-label="Clear search"
+              onClick={() => { setQuery(''); inputRef.current?.focus(); }}
+            >
+              <CloseIcon size={12} />
+            </button>
+          )}
+          <kbd className="palette-kbd">esc</kbd>
+        </div>
+
+        <div className="palette-tabs" role="tablist" aria-label="Search categories">
+          {TABS.map((t) => {
+            const isSelected = effectiveTab === t.key;
+            const count = tabCounts[t.key] ?? 0;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={isSelected ? 'true' : 'false'}
+                className={`palette-tab${isSelected ? ' active' : ''}`}
+                onClick={() => selectTab(t.key)}
+              >
+                <span>{t.label}</span>
+                {effectiveQuery && count > 0 && (
+                  <span className="palette-tab-count">{count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
         {items.length === 0 ? (
-          <p className="none">Nothing matches “{query}”.</p>
+          <p className="none">{emptyMessage}</p>
         ) : (
           <ul>
             {items.map((item, i) => {
               const prevGroup = i > 0 ? items[i - 1].group : null;
               const isGroupStart = item.group !== prevGroup;
-              const trimmed = query.trim();
+              const isActive = i === active;
 
               return (
                 <li
@@ -284,92 +440,148 @@ export default function Palette({
                     </div>
                   )}
 
-                  {item.project ? (
-                    <button
-                      data-active={i === active ? 'true' : 'false'}
-                      onMouseEnter={() => setActive(i)}
-                      onClick={() => { item.run(); onClose(); }}
-                    >
-                      <span className="palette-icon">
-                        <ProjectCubeIcon size={13} className={`cube-role ${roleClass(item.project)}`} />
-                      </span>
-                      <span className="palette-row-main">
-                        {item.project.keyPrefix && (
-                          <span className="palette-key">
-                            {renderHighlightedText(item.project.keyPrefix, item.query)}
-                          </span>
-                        )}
-                        <span className="palette-title">
-                          {renderHighlightedText(item.project.name, item.query)}
+                  {item.project ? (() => {
+                    const p = item.project;
+                    const taskCount = typeof p.totalTaskCount === 'number' ? p.totalTaskCount : null;
+                    return (
+                      <button
+                        ref={isActive ? activeBtnRef : null}
+                        className="palette-row"
+                        data-active={isActive ? 'true' : 'false'}
+                        onMouseEnter={() => setActive(i)}
+                        onClick={() => { item.run(); onClose(); }}
+                      >
+                        <span className="palette-icon">
+                          <ProjectCubeIcon size={14} className={`cube-role ${roleClass(p)}`} />
                         </span>
-                      </span>
-                      <span className="cat">{item.cat}</span>
-                    </button>
-                  ) : item.task ? (
-                    <button
-                      className={item.sub ? 'palette-task-detail' : undefined}
-                      data-active={i === active ? 'true' : 'false'}
-                      onMouseEnter={() => setActive(i)}
-                      onClick={() => { item.run(); onClose(); }}
-                    >
-                      <span className="palette-icon">
-                        <StatusIcon status={item.task.status || (item.task.done ? 'DONE' : 'TODO')} size={13} />
-                      </span>
-                      <span className="palette-row-body">
-                        <span className="palette-row-main">
-                          {item.task.taskKey && (
-                            <span className="palette-key">
-                              {renderHighlightedText(item.task.taskKey, item.query)}
-                            </span>
+                        <div className="palette-item-body">
+                          <div className="palette-item-title">
+                            {renderHighlightedText(p.name, item.query)}
+                          </div>
+                          <div className="palette-item-meta">
+                            {p.keyPrefix && (
+                              <>
+                                <span className="palette-meta-key">
+                                  {renderHighlightedText(p.keyPrefix, item.query)}
+                                </span>
+                                <span className="palette-meta-sep" aria-hidden="true">·</span>
+                              </>
+                            )}
+                            <span>{isLead(p.role) ? 'Lead' : 'Member'}</span>
+                            {taskCount !== null && (
+                              <>
+                                <span className="palette-meta-sep" aria-hidden="true">·</span>
+                                <span>{taskCount} {taskCount === 1 ? 'task' : 'tasks'}</span>
+                              </>
+                            )}
+                          </div>
+                          {item.descExcerpt && (
+                            <div className="palette-item-desc">
+                              {renderHighlightedText(item.descExcerpt, item.query)}
+                            </div>
                           )}
-                          <span className="palette-title">
-                            {renderHighlightedText(item.task.title, item.query)}
-                          </span>
+                        </div>
+                        <span className="palette-type-pill">{item.pill}</span>
+                      </button>
+                    );
+                  })() : item.task ? (() => {
+                    const t = item.task;
+                    const st = statusMeta(t.status || (t.done ? 'DONE' : 'TODO'));
+                    const over = isOverdue(t);
+                    return (
+                      <button
+                        ref={isActive ? activeBtnRef : null}
+                        className="palette-row"
+                        data-active={isActive ? 'true' : 'false'}
+                        onMouseEnter={() => setActive(i)}
+                        onClick={() => { item.run(); onClose(); }}
+                      >
+                        <span className="palette-icon">
+                          <StatusIcon status={st.value} size={14} />
                         </span>
-                        {item.sub && (
-                          <span className="palette-sub">
-                            {renderHighlightedText(item.sub, item.query)}
-                          </span>
-                        )}
-                      </span>
-                      <span className="cat">{item.cat}</span>
-                    </button>
-                  ) : item.comment ? (
+                        <div className="palette-item-body">
+                          <div className="palette-item-title">
+                            {renderHighlightedText(t.title, item.query)}
+                          </div>
+                          <div className="palette-item-meta">
+                            {t.taskKey && (
+                              <>
+                                <span className="palette-meta-key">
+                                  {renderHighlightedText(t.taskKey, item.query)}
+                                </span>
+                                <span className="palette-meta-sep" aria-hidden="true">·</span>
+                              </>
+                            )}
+                            {item.parentProjectName && (
+                              <>
+                                <span>{item.parentProjectName}</span>
+                                <span className="palette-meta-sep" aria-hidden="true">·</span>
+                              </>
+                            )}
+                            <span>{st.label}</span>
+                            {t.dueDate && (
+                              <>
+                                <span className="palette-meta-sep" aria-hidden="true">·</span>
+                                <span className={over ? 'palette-meta-over' : undefined}>
+                                  {dueLabel(t.dueDate)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {item.descExcerpt && (
+                            <div className="palette-item-desc">
+                              {renderHighlightedText(item.descExcerpt, item.query)}
+                            </div>
+                          )}
+                        </div>
+                        <span className="palette-type-pill">{item.pill}</span>
+                      </button>
+                    );
+                  })() : item.comment ? (
                     <button
-                      className="palette-comment"
-                      data-active={i === active ? 'true' : 'false'}
+                      ref={isActive ? activeBtnRef : null}
+                      className="palette-row"
+                      data-active={isActive ? 'true' : 'false'}
                       onMouseEnter={() => setActive(i)}
                       onClick={() => { item.run(); onClose(); }}
                     >
                       <span className="palette-icon">
                         <CommentIcon size={13} />
                       </span>
-                      <div className="palette-comment-body">
-                        <div className="palette-comment-meta">
-                          {item.comment.taskKey && (
-                            <span className="task-key">{item.comment.taskKey}</span>
-                          )}
-                          <span className="palette-comment-author">
-                            {item.comment.authorUsername || 'Member'}
-                          </span>
-                        </div>
-                        <div className="palette-comment-snippet">
+                      <div className="palette-item-body">
+                        <div className="palette-comment-lead">
                           {renderHighlightedText(item.comment.snippet, item.query)}
                         </div>
+                        <div className="palette-item-meta">
+                          {item.comment.taskKey && (
+                            <>
+                              <span className="palette-meta-key">{item.comment.taskKey}</span>
+                              <span className="palette-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {item.comment.taskTitle && (
+                            <>
+                              <span>{item.comment.taskTitle}</span>
+                              <span className="palette-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span>{item.comment.authorUsername || 'Member'}</span>
+                        </div>
                       </div>
-                      <span className="cat">{item.cat}</span>
+                      <span className="palette-type-pill">{item.pill}</span>
                     </button>
                   ) : (
                     <button
-                      data-active={i === active ? 'true' : 'false'}
+                      ref={isActive ? activeBtnRef : null}
+                      data-active={isActive ? 'true' : 'false'}
                       onMouseEnter={() => setActive(i)}
                       onClick={() => { item.run(); onClose(); }}
                     >
                       <i />
                       <span className="palette-title">
-                        {renderHighlightedText(item.label, trimmed)}
+                        {renderHighlightedText(item.label, effectiveQuery)}
                       </span>
-                      <span className="cat">{item.cat}</span>
+                      <span className="palette-type-pill">{item.pill}</span>
                     </button>
                   )}
                 </li>
@@ -377,6 +589,13 @@ export default function Palette({
             })}
           </ul>
         )}
+
+        <div className="palette-foot">
+          <span><kbd>↑↓</kbd> move</span>
+          <span><kbd>↵</kbd> open</span>
+          <span><kbd>Tab</kbd> category</span>
+          <span>Type <kbd>projects:</kbd> <kbd>tasks:</kbd> <kbd>comments:</kbd> to filter</span>
+        </div>
       </div>
     </div>
   );
