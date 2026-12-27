@@ -1360,6 +1360,40 @@
 
 .comments-wrap { display: flex; flex-direction: column; gap: 12px; }
 .comments-load-more { display: flex; justify-content: center; padding: 2px 0 4px; }
+.comment-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.comment-search > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--txt-mute);
+  pointer-events: none;
+}
+.comment-search input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 28px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--void);
+  color: var(--txt);
+  font-size: 12px;
+}
+.comment-search input:focus { border-color: var(--line-hi); outline: none; }
+.comment-search input::placeholder { color: #525862; }
+.comment-search-clear {
+  position: absolute;
+  right: 6px;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--txt-mute);
+}
+.comment-search-clear:hover { color: var(--txt); }
 .list-load-more { display: flex; justify-content: center; padding: 14px 20px 18px; }
 .comment-list { display: flex; flex-direction: column; gap: 10px; }
 .comment-item {
@@ -1369,6 +1403,10 @@
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
   background: var(--panel);
+}
+.comment-item.focused {
+  border-color: var(--gold-deep);
+  box-shadow: 0 0 0 1px rgba(224, 169, 59, 0.25);
 }
 .comment-item.mine {
   align-self: flex-start;

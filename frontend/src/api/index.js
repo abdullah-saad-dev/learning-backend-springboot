@@ -110,7 +110,7 @@ export async function logoutEverywhere() {
  * Returns a Spring Data Page { content: [...], page: { size, number, totalElements, totalPages } }.
  */
 export async function listTasksPage({
-  title, q: searchQuery, done, projectId, assigneeId, status, priority, page = 0, size = 50
+  title, q: searchQuery, done, projectId, assigneeId, status, priority, page = 0, size = 50, signal
 } = {}) {
   if (!USE_LIVE_API) {
     await wait(260);
@@ -122,7 +122,11 @@ export async function listTasksPage({
     if (done !== undefined && done !== null) all = all.filter((t) => t.done === done);
     if (searchQuery) {
       const needle = searchQuery.toLowerCase();
-      all = all.filter((t) => t.title?.toLowerCase().includes(needle) || t.taskKey?.toLowerCase().includes(needle));
+      all = all.filter((t) =>
+        t.title?.toLowerCase().includes(needle)
+        || t.details?.toLowerCase().includes(needle)
+        || t.taskKey?.toLowerCase().includes(needle)
+      );
     }
     const start = page * size;
     const slice = all.slice(start, start + size);
@@ -146,7 +150,7 @@ export async function listTasksPage({
   if (priority) q.set('priority', priority);
   q.set('page', String(page));
   q.set('size', String(size));
-  return http(`/api/tasks?${q.toString()}`);
+  return http(`/api/tasks?${q.toString()}`, signal ? { signal } : undefined);
 }
 
 /** REAL — GET /api/tasks/{id} */
@@ -389,8 +393,8 @@ export async function listActivity(projectId, { cursor, size } = {}) {
 
 /* ── Comments ───────────────────────────────────────────────────────── */
 
-/** REAL — GET /api/tasks/{taskId}/comments?cursor=&size= */
-export async function listComments(taskId, { cursor, size } = {}) {
+/** REAL — GET /api/tasks/{taskId}/comments?cursor=&size=&q= */
+export async function listComments(taskId, { cursor, size, q: searchQuery, signal } = {}) {
   if (!USE_LIVE_API) {
     await wait(120);
     return { items: [], size: size || 20, nextCursor: null, hasMore: false };
@@ -398,8 +402,23 @@ export async function listComments(taskId, { cursor, size } = {}) {
   const q = new URLSearchParams();
   if (cursor) q.set('cursor', cursor);
   if (size !== undefined && size !== null) q.set('size', String(size));
+  if (searchQuery) q.set('q', searchQuery);
   const qs = q.toString();
-  return http(`/api/tasks/${taskId}/comments${qs ? `?${qs}` : ''}`);
+  return http(`/api/tasks/${taskId}/comments${qs ? `?${qs}` : ''}`, signal ? { signal } : undefined);
+}
+
+/** REAL — GET /api/comments/search?q=&projectId=&size= */
+export async function searchComments({ q: searchQuery, projectId, size, signal } = {}) {
+  if (!USE_LIVE_API) {
+    await wait(120);
+    return { items: [], size: size || 8, hasMore: false };
+  }
+  const q = new URLSearchParams();
+  if (searchQuery) q.set('q', searchQuery);
+  if (projectId) q.set('projectId', projectId);
+  if (size !== undefined && size !== null) q.set('size', String(size));
+  const qs = q.toString();
+  return http(`/api/comments/search${qs ? `?${qs}` : ''}`, signal ? { signal } : undefined);
 }
 
 /** REAL — POST /api/tasks/{taskId}/comments { body } */

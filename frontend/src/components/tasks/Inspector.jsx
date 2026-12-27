@@ -3,6 +3,7 @@ import * as api from '../../api/index.js';
 import QuickMenu from '../ui/QuickMenu.jsx';
 import {
   CloseIcon,
+  SearchIcon,
   StatusIcon,
   PriorityIcon,
   ProjectCubeIcon,
@@ -12,6 +13,7 @@ import {
   CommentIcon,
   ActivityIcon
 } from '../Icon.jsx';
+import { renderHighlightedText } from '../../lib/highlight.jsx';
 import { fmtDate, fmtDateTime, fmtRelativeTime } from '../../lib/dates.js';
 import { isLead, roleClass, initials } from '../../lib/roles.js';
 import {
@@ -58,9 +60,10 @@ function formatActivityText(item) {
 }
 
 /**
- * Renders comment text with @mentions subtly highlighted when they match a project member.
+ * Renders comment text with @mentions subtly highlighted when they match a project member,
+ * and highlights active search terms safely via JSX marks.
  */
-function renderCommentBody(body, members) {
+function renderCommentBody(body, members, highlightQuery = '') {
   if (!body) return null;
   const knownTokens = new Set();
   for (const m of members || []) {
@@ -84,7 +87,7 @@ function renderCommentBody(body, members) {
         return <span key={idx} className="mention-chip">{part}</span>;
       }
     }
-    return <span key={idx}>{part}</span>;
+    return <span key={idx}>{highlightQuery ? renderHighlightedText(part, highlightQuery) : part}</span>;
   });
 }
 
@@ -104,6 +107,7 @@ export default function Inspector({
   project,
   me,
   conflict,
+  searchIntent = null,
   subscribeCommentEvents,
   streamReconnectTick = 0,
   onEnsureMembers,
@@ -130,6 +134,9 @@ export default function Inspector({
   const [commentsHasMore, setCommentsHasMore] = useState(false);
   const [loadingOlderComments, setLoadingOlderComments] = useState(false);
   const [bottomTab, setBottomTab] = useState('comments');
+  const [commentQuery, setCommentQuery] = useState('');
+  const [commentSearchActive, setCommentSearchActive] = useState(false);
+  const [focusedCommentId, setFocusedCommentId] = useState(null);
   const [commentBody, setCommentBody] = useState('');
   const [commentBusy, setCommentBusy] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState(null);
@@ -138,7 +145,11 @@ export default function Inspector({
   const [mentionIdx, setMentionIdx] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const commentInputRef = useRef(null);
+  const commentQueryRef = useRef('');
+  commentQueryRef.current = commentQuery;
+  const commentSearchWasActiveRef = useRef(false);
   const prevReconnectTickRef = useRef(streamReconnectTick);
+  const prevSearchIntentSeqRef = useRef(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -152,7 +163,23 @@ export default function Inspector({
     setCommentBody('');
     setEditingCommentId(null);
     setMentionCtx(null);
+    setCommentQuery('');
+    setCommentSearchActive(false);
+    commentSearchWasActiveRef.current = false;
+    setFocusedCommentId(null);
   }, [task.id]);
+
+  // Apply search intent when jumping from Cmd+K comment search into a task.
+  useEffect(() => {
+    if (!searchIntent || !searchIntent.seq) return;
+    if (searchIntent.seq === prevSearchIntentSeqRef.current) return;
+    prevSearchIntentSeqRef.current = searchIntent.seq;
+    if (searchIntent.tab) setBottomTab(searchIntent.tab);
+    if (searchIntent.query) {
+      setCommentQuery(searchIntent.query);
+    }
+    setFocusedCommentId(searchIntent.commentId || null);
+  }, [searchIntent]);
 
   const docDirty = title !== (task.title || '') || details !== (task.details || '');
 
@@ -173,7 +200,8 @@ export default function Inspector({
     Promise.all([
       memberLoader.catch(() => []),
       api.listActivity(project.id).catch(() => ({ items: [] })),
-      api.listComments(task.id).catch(() => ({ items: [], nextCursor: null, hasMore: false }))
+      api.listComments(task.id, commentQueryRef.current.trim() ? { q: commentQueryRef.current.trim() } : undefined)
+        .catch(() => ({ items: [], nextCursor: null, hasMore: false }))
     ]).then(([m, a, c]) => {
       if (!live) return;
       setMembers(m || []);
@@ -198,6 +226,7 @@ export default function Inspector({
     return subscribeCommentEvents((evt) => {
       if (!evt || evt.taskId !== task.id) return;
       if (evt.action === 'CREATED' && evt.comment) {
+        if (commentQueryRef.current.trim()) return;
         setComments((prev) => {
           if (prev.some((c) => c.id === evt.comment.id)) return prev;
           return [...prev, evt.comment];
@@ -222,7 +251,8 @@ export default function Inspector({
     prevReconnectTickRef.current = streamReconnectTick;
     if (!task?.id) return;
     let live = true;
-    api.listComments(task.id).then((c) => {
+    api.listComments(task.id, commentQueryRef.current.trim() ? { q: commentQueryRef.current.trim() } : undefined)
+      .then((c) => {
       if (!live) return;
       if (Array.isArray(c)) {
         setComments(c);
@@ -237,6 +267,56 @@ export default function Inspector({
     }).catch(() => {});
     return () => { live = false; };
   }, [streamReconnectTick, task.id]);
+
+  // Debounced (500ms) in-task hybrid comment search with AbortController cancellation.
+  useEffect(() => {
+    if (!task?.id) return;
+    const trimmed = commentQuery.trim();
+    if (!trimmed) {
+      if (!commentSearchWasActiveRef.current) return;
+      commentSearchWasActiveRef.current = false;
+      const abort = new AbortController();
+      api.listComments(task.id, { signal: abort.signal })
+        .then((c) => {
+          if (abort.signal.aborted) return;
+          setCommentSearchActive(false);
+          if (Array.isArray(c)) {
+            setComments(c);
+            setCommentsCursor(null);
+            setCommentsHasMore(false);
+          } else {
+            setComments(c?.items || []);
+            setCommentsCursor(c?.nextCursor || null);
+            setCommentsHasMore(Boolean(c?.hasMore));
+          }
+        })
+        .catch(() => {});
+      return () => abort.abort();
+    }
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      api.listComments(task.id, { q: trimmed, signal: abort.signal })
+        .then((c) => {
+          if (abort.signal.aborted) return;
+          commentSearchWasActiveRef.current = true;
+          setCommentSearchActive(true);
+          if (Array.isArray(c)) {
+            setComments(c);
+            setCommentsCursor(null);
+            setCommentsHasMore(false);
+          } else {
+            setComments(c?.items || []);
+            setCommentsCursor(c?.nextCursor || null);
+            setCommentsHasMore(Boolean(c?.hasMore));
+          }
+        })
+        .catch(() => {});
+    }, 500);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [commentQuery, task.id]);
 
   // Keep relative timestamps fresh (5s while any item is under 1 minute old, otherwise 30s).
   const hasRecentTimestamp = [...comments, ...activity].some((item) => {
@@ -331,7 +411,11 @@ export default function Inspector({
     setLoadingOlderComments(true);
     setError(null);
     try {
-      const next = await api.listComments(task.id, { cursor: commentsCursor });
+      const trimmed = commentQuery.trim();
+      const next = await api.listComments(task.id, {
+        cursor: commentsCursor,
+        ...(trimmed ? { q: trimmed } : {})
+      });
       const olderItems = Array.isArray(next) ? next : (next?.items || []);
       setComments((prev) => {
         const seen = new Set(prev.map((c) => c.id));
@@ -654,9 +738,38 @@ export default function Inspector({
 
         {bottomTab === 'comments' ? (
           <div className="comments-wrap">
+            {(comments.length > 0 || commentsHasMore || commentQuery || commentSearchActive) && (
+              <div className="comment-search">
+                <SearchIcon size={12} />
+                <input
+                  value={commentQuery}
+                  placeholder="Search comments…"
+                  aria-label="Search comments"
+                  onChange={(e) => {
+                    setCommentQuery(e.target.value);
+                    if (!e.target.value) setFocusedCommentId(null);
+                  }}
+                />
+                {commentQuery && (
+                  <button
+                    type="button"
+                    className="comment-search-clear"
+                    aria-label="Clear comment search"
+                    onClick={() => {
+                      setCommentQuery('');
+                      setFocusedCommentId(null);
+                    }}
+                  >
+                    <CloseIcon size={11} />
+                  </button>
+                )}
+              </div>
+            )}
             {comments.length === 0 ? (
               <p className="muted-copy" style={{ margin: '2px 0 12px', fontSize: '12.5px' }}>
-                No comments yet. Use <code>@</code> to mention a teammate.
+                {commentSearchActive && commentQuery.trim()
+                  ? <>No comments match “{commentQuery.trim()}”.</>
+                  : <>No comments yet. Use <code>@</code> to mention a teammate.</>}
               </p>
             ) : (
               <div className="comment-list">
@@ -668,7 +781,9 @@ export default function Inspector({
                       disabled={loadingOlderComments}
                       onClick={loadOlderComments}
                     >
-                      {loadingOlderComments ? 'Loading…' : 'Load older comments'}
+                      {loadingOlderComments
+                        ? 'Loading…'
+                        : (commentSearchActive ? 'Load older matches' : 'Load older comments')}
                     </button>
                   </div>
                 )}
@@ -677,10 +792,11 @@ export default function Inspector({
                   const canEditC = isAuthor;
                   const canDelC = isAuthor || isLead(project?.role) || me?.role === 'ADMIN';
                   const isEditing = editingCommentId === c.id;
+                  const isFocused = focusedCommentId === c.id;
                   return (
                     <div
                       key={c.id}
-                      className={`comment-item ${isAuthor ? 'mine' : 'other'}${isEditing ? ' editing' : ''}`}
+                      className={`comment-item ${isAuthor ? 'mine' : 'other'}${isEditing ? ' editing' : ''}${isFocused ? ' focused' : ''}`}
                     >
                       <div className="comment-head">
                         <span className="mini-avatar">{initials(c.authorUsername || '?')}</span>
@@ -736,7 +852,7 @@ export default function Inspector({
                           </div>
                         </div>
                       ) : (
-                        <p className="comment-body">{renderCommentBody(c.body, members)}</p>
+                        <p className="comment-body">{renderCommentBody(c.body, members, commentQuery)}</p>
                       )}
                     </div>
                   );
