@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -81,6 +82,118 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
         return search(userId, title, done, null, null, null, null, null,
                 Pageable.unpaged(Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
     }
+
+    @Query(value = "SELECT set_config('pg_trgm.word_similarity_threshold', CAST(:threshold AS text), true)",
+            nativeQuery = true)
+    String setTrgmWordSimilarityThreshold(@Param("threshold") double threshold);
+
+    @Query(
+            value = """
+                SELECT t.id
+                FROM tasks t
+                INNER JOIN projects p ON p.id = t.project_id
+                INNER JOIN projects_users pu ON pu.project_id = t.project_id AND pu.user_id = :userId
+                WHERE (CAST(:title AS text) IS NULL OR upper(t.title) = upper(CAST(:title AS text)))
+                  AND (CAST(:done AS boolean) IS NULL OR t.done = CAST(:done AS boolean))
+                  AND (CAST(:projectId AS uuid) IS NULL OR t.project_id = CAST(:projectId AS uuid))
+                  AND (CAST(:assigneeId AS uuid) IS NULL OR t.assignee_id = CAST(:assigneeId AS uuid))
+                  AND (CAST(:status AS text) IS NULL OR t.status = CAST(:status AS text))
+                  AND (CAST(:priority AS text) IS NULL OR t.priority = CAST(:priority AS text))
+                  AND (
+                      (CAST(:exactKeyPrefix AS text) IS NOT NULL
+                          AND lower(p.key_prefix) = CAST(:exactKeyPrefix AS text)
+                          AND t.task_number = CAST(:exactKeyNumber AS integer))
+                      OR (t.task_number > 0
+                          AND (lower(p.key_prefix) || '-' || CAST(t.task_number AS text)) LIKE :likePattern ESCAPE '\\')
+                      OR (CAST(:tsQuery AS text) IS NOT NULL
+                          AND t.search_vector @@ to_tsquery('english', CAST(:tsQuery AS text)))
+                      OR lower(t.title) LIKE :likePattern ESCAPE '\\'
+                      OR (t.details IS NOT NULL AND lower(t.details) LIKE :likePattern ESCAPE '\\')
+                      OR (:typoEligible = true AND (
+                          CAST(:qLower AS text) <% lower(t.title)
+                          OR (t.details IS NOT NULL AND CAST(:qLower AS text) <% lower(t.details))
+                      ))
+                  )
+                ORDER BY (
+                    CASE WHEN CAST(:exactKeyPrefix AS text) IS NOT NULL
+                              AND lower(p.key_prefix) = CAST(:exactKeyPrefix AS text)
+                              AND t.task_number = CAST(:exactKeyNumber AS integer)
+                         THEN 100.0 ELSE 0.0 END
+                    + CASE WHEN t.task_number > 0
+                                AND (lower(p.key_prefix) || '-' || CAST(t.task_number AS text)) LIKE :prefixLikePattern ESCAPE '\\'
+                           THEN 50.0 ELSE 0.0 END
+                    + CASE WHEN lower(t.title) = CAST(:qLower AS text) THEN 40.0
+                           WHEN lower(t.title) LIKE :prefixLikePattern ESCAPE '\\' THEN 20.0
+                           WHEN lower(t.title) LIKE :likePattern ESCAPE '\\' THEN 10.0
+                           ELSE 0.0 END
+                    + CASE WHEN CAST(:tsQuery AS text) IS NOT NULL
+                                AND t.search_vector @@ to_tsquery('english', CAST(:tsQuery AS text))
+                           THEN ts_rank_cd(t.search_vector, to_tsquery('english', CAST(:tsQuery AS text))) * 15.0
+                           ELSE 0.0 END
+                    + CASE WHEN :typoEligible = true
+                           THEN GREATEST(
+                               word_similarity(CAST(:qLower AS text), lower(t.title)) * 8.0,
+                               CASE WHEN t.details IS NOT NULL
+                                    THEN word_similarity(CAST(:qLower AS text), lower(t.details)) * 4.0
+                                    ELSE 0.0 END
+                           )
+                           ELSE 0.0 END
+                ) DESC,
+                t.created_at DESC,
+                t.id DESC
+            """,
+            countQuery = """
+                SELECT COUNT(t.id)
+                FROM tasks t
+                INNER JOIN projects p ON p.id = t.project_id
+                INNER JOIN projects_users pu ON pu.project_id = t.project_id AND pu.user_id = :userId
+                WHERE (CAST(:title AS text) IS NULL OR upper(t.title) = upper(CAST(:title AS text)))
+                  AND (CAST(:done AS boolean) IS NULL OR t.done = CAST(:done AS boolean))
+                  AND (CAST(:projectId AS uuid) IS NULL OR t.project_id = CAST(:projectId AS uuid))
+                  AND (CAST(:assigneeId AS uuid) IS NULL OR t.assignee_id = CAST(:assigneeId AS uuid))
+                  AND (CAST(:status AS text) IS NULL OR t.status = CAST(:status AS text))
+                  AND (CAST(:priority AS text) IS NULL OR t.priority = CAST(:priority AS text))
+                  AND (
+                      (CAST(:exactKeyPrefix AS text) IS NOT NULL
+                          AND lower(p.key_prefix) = CAST(:exactKeyPrefix AS text)
+                          AND t.task_number = CAST(:exactKeyNumber AS integer))
+                      OR (t.task_number > 0
+                          AND (lower(p.key_prefix) || '-' || CAST(t.task_number AS text)) LIKE :likePattern ESCAPE '\\')
+                      OR (CAST(:tsQuery AS text) IS NOT NULL
+                          AND t.search_vector @@ to_tsquery('english', CAST(:tsQuery AS text)))
+                      OR lower(t.title) LIKE :likePattern ESCAPE '\\'
+                      OR (t.details IS NOT NULL AND lower(t.details) LIKE :likePattern ESCAPE '\\')
+                      OR (:typoEligible = true AND (
+                          CAST(:qLower AS text) <% lower(t.title)
+                          OR (t.details IS NOT NULL AND CAST(:qLower AS text) <% lower(t.details))
+                      ))
+                  )
+            """,
+            nativeQuery = true
+    )
+    Page<UUID> searchHybridIds(@Param("userId") UUID userId,
+                               @Param("title") String title,
+                               @Param("done") Boolean done,
+                               @Param("projectId") UUID projectId,
+                               @Param("assigneeId") UUID assigneeId,
+                               @Param("status") String status,
+                               @Param("priority") String priority,
+                               @Param("qLower") String qLower,
+                               @Param("likePattern") String likePattern,
+                               @Param("prefixLikePattern") String prefixLikePattern,
+                               @Param("exactKeyPrefix") String exactKeyPrefix,
+                               @Param("exactKeyNumber") Integer exactKeyNumber,
+                               @Param("tsQuery") String tsQuery,
+                               @Param("typoEligible") boolean typoEligible,
+                               Pageable pageable);
+
+    @Query("""
+        select t from Task t
+        join fetch t.project
+        left join fetch t.assignee
+        where t.id in (:ids)
+    """)
+    List<Task> findAllByIdInWithProjectAndAssignee(@Param("ids") Collection<UUID> ids);
 
     @Query(value = """
         SELECT

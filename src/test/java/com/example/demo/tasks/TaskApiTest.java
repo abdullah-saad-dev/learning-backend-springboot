@@ -731,6 +731,75 @@ class TaskApiTest {
                 .andExpect(jsonPath("$.openAll").value(2));
     }
 
+    @Test
+    void hybridSearchRanksKeysTitleDetailsStemmingPrefixSubstringsAndTyposWithTenantIsolation() throws Exception {
+        // Alice's tasks (keyPrefix defaults to 'PRJ')
+        create(ALICE, "PRJ-1 reference note", false, """
+                {"projectId":"%s","title":"PRJ-1 reference note","details":"Unrelated description","status":"TODO"}"""
+                .formatted(ALICE_PROJECT));
+        create(ALICE, "Fixed the authentication login timeout", false, """
+                {"projectId":"%s","title":"Fixed the authentication login timeout","details":"Handles oauth retries","status":"TODO"}"""
+                .formatted(ALICE_PROJECT));
+        create(ALICE, "Update onboarding checklist", false, """
+                {"projectId":"%s","title":"Update onboarding checklist","details":"Platform migration notes for login flow","status":"TODO"}"""
+                .formatted(ALICE_PROJECT));
+        create(ALICE, "Platform core refactor", false, """
+                {"projectId":"%s","title":"Platform core refactor","details":"Cleanup old handlers","status":"TODO"}"""
+                .formatted(ALICE_PROJECT));
+        // Bob's private task — must never leak to Alice under any match branch
+        create(BOB, "Platform authentication login secret", false, """
+                {"projectId":"%s","title":"Platform authentication login secret","details":"PRJ-1 internal secret","status":"TODO"}"""
+                .formatted(BOB_PROJECT));
+
+        // 1. Exact task key ranks #1 ahead of title mentions of "PRJ-1"
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "PRJ-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].taskKey").value("PRJ-1"));
+
+        // 2. Stemming & multi-word out-of-order match ("fix login" ranks "Fixed the authentication login timeout" #1)
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "fix login"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].title").value("Fixed the authentication login timeout"));
+
+        // 3. Live prefix matching ("auth" -> "authentication")
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "auth"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Fixed the authentication login timeout"));
+
+        // 4. Title match ranks above details-only match ("platform")
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "platform"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].title").value("Platform core refactor"))
+                .andExpect(jsonPath("$.content[1].title").value("Update onboarding checklist"));
+
+        // 5. Mid-word substring ("form" -> "platform")
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "form"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].title").value("Platform core refactor"));
+
+        // 6. Typo tolerance ("platfrom" -> "platform", "logni" -> "login")
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "platfrom"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].title").value("Platform core refactor"));
+
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "logni"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].title").value("Fixed the authentication login timeout"));
+
+        // 7. Malformed / punctuation-heavy query never errors out
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "foo & (bar):* 'test'"))
+                .andExpect(status().isOk());
+
+        // 8. Tenant isolation: Alice searching Bob's unique word gets 0 matches
+        mvc.perform(get("/api/tasks").with(as(ALICE)).param("q", "secret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0));
+    }
+
     private void insertUser(UUID id, String name) {
         jdbc.update("""
                 insert into users (id, username, email, password_hash, role, enabled)

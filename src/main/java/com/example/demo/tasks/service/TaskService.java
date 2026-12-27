@@ -17,8 +17,11 @@ import com.example.demo.tasks.exceptions.InvalidAssigneeException;
 import com.example.demo.tasks.exceptions.TaskConflictException;
 import com.example.demo.tasks.exceptions.TaskNotFoundException;
 import com.example.demo.tasks.repository.TaskRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
@@ -26,6 +29,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +40,9 @@ import java.util.UUID;
 @Service
 @Transactional(readOnly = true)
 public class TaskService {
+    @Value("${app.search.trgm-word-threshold:0.45}")
+    private double trgmWordThreshold = 0.45;
+
     private final TaskRepository taskRepository;
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
@@ -292,14 +300,56 @@ public class TaskService {
 
     /**
      * Searches a single page of tasks visible to the current user with optional assignee and
-     * partial case-insensitive query ({@code title} or {@code taskKey}) filters.
+     * hybrid full-text / trigram / task-key query filters.
      */
     @Transactional(readOnly = true)
     public Page<Task> search(String title, Boolean done, UUID projectId, UUID assigneeId,
                              TaskStatus status, TaskPriority priority, String q, Pageable pageable) {
         UUID userId = securityContext.getCurrentUserId();
-        String qPattern = toLikePattern(q);
-        return taskRepository.search(userId, title, done, projectId, assigneeId, status, priority, qPattern, pageable);
+        SearchQueryParser.ParsedSearchQuery parsed = SearchQueryParser.parse(q);
+        if (parsed == null) {
+            return taskRepository.search(userId, title, done, projectId, assigneeId, status, priority, null, pageable);
+        }
+        if (parsed.typoEligible()) {
+            taskRepository.setTrgmWordSimilarityThreshold(trgmWordThreshold);
+        }
+        // Strip JPA Sort properties because hybrid ordering is computed by relevance in native SQL.
+        Pageable unsortedPage = pageable.isPaged()
+                ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize())
+                : Pageable.unpaged();
+        Page<UUID> idPage = taskRepository.searchHybridIds(
+                userId,
+                title,
+                done,
+                projectId,
+                assigneeId,
+                status != null ? status.name() : null,
+                priority != null ? priority.name() : null,
+                parsed.lower(),
+                parsed.likePattern(),
+                parsed.prefixLikePattern(),
+                parsed.exactKeyPrefix(),
+                parsed.exactKeyNumber(),
+                parsed.tsQuery(),
+                parsed.typoEligible(),
+                unsortedPage
+        );
+        if (idPage.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        List<Task> fetched = taskRepository.findAllByIdInWithProjectAndAssignee(idPage.getContent());
+        Map<UUID, Task> byId = new HashMap<>(fetched.size());
+        for (Task task : fetched) {
+            byId.put(task.getId(), task);
+        }
+        List<Task> ordered = new ArrayList<>(idPage.getContent().size());
+        for (UUID id : idPage.getContent()) {
+            Task task = byId.get(id);
+            if (task != null) {
+                ordered.add(task);
+            }
+        }
+        return new PageImpl<>(ordered, pageable, idPage.getTotalElements());
     }
 
     /**
@@ -319,16 +369,5 @@ public class TaskService {
                 row[1] != null ? ((Number) row[1]).longValue() : 0L,
                 row[2] != null ? ((Number) row[2]).longValue() : 0L
         );
-    }
-
-    private static String toLikePattern(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String escaped = raw.trim().toLowerCase(java.util.Locale.ROOT)
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_");
-        return "%" + escaped + "%";
     }
 }
