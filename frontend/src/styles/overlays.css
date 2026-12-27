@@ -73,19 +73,73 @@
 .palette li i.member { background: var(--blue); }
 .palette .cat { margin-left: auto; font-family: var(--mono); font-size: 10px; letter-spacing: .06em; color: var(--txt-mute); text-transform: uppercase; }
 .palette .none { padding: 26px 18px; text-align: center; color: var(--txt-mute); font-size: 13px; }
+.palette li.palette-group-start {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
 .palette .palette-section-label {
-  padding: 9px 11px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 11px 4px;
   font-family: var(--mono);
   font-size: 10px;
   letter-spacing: .07em;
   text-transform: uppercase;
   color: var(--txt-mute);
 }
+.palette .palette-section-count {
+  font-variant-numeric: tabular-nums;
+  opacity: .75;
+}
+.palette-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--txt-mute);
+}
+.palette-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.palette-row-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.palette-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--txt-mute);
+  flex: none;
+}
+.palette-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.palette-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--txt-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.palette li button.palette-task-detail,
 .palette li button.palette-comment {
   align-items: flex-start;
   padding: 8px 11px;
 }
-.palette li button.palette-comment > i { margin-top: 3px; }
+.palette li button.palette-task-detail > .palette-icon,
+.palette li button.palette-comment > .palette-icon { margin-top: 2px; }
 .palette-comment-body {
   display: flex;
   flex-direction: column;
@@ -123,10 +177,11 @@
   overflow: hidden;
 }
 .search-hl {
-  background: rgba(224, 169, 59, 0.18);
+  background: rgba(224, 169, 59, 0.24);
   color: var(--txt);
-  border-radius: 2px;
+  border-radius: 3px;
   padding: 0 2px;
+  font-weight: 500;
 }
 
 /* toast */

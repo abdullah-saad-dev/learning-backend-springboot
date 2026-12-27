@@ -257,7 +257,7 @@ export async function deleteTask(id, version) {
  * Returns a Spring Data Page { content: [...], page: { size, number, totalElements, totalPages } }
  * where each project includes memberCount, role, and task count summaries.
  */
-export async function listProjectsPage({ name, status, priority, page = 0, size = 100 } = {}) {
+export async function listProjectsPage({ name, status, priority, page = 0, size = 100, signal } = {}) {
   if (!USE_LIVE_API) {
     await wait(240);
     let all = clone(FIXTURES.projects);
@@ -285,7 +285,7 @@ export async function listProjectsPage({ name, status, priority, page = 0, size 
   if (priority) q.set('priority', priority);
   q.set('page', String(page));
   q.set('size', String(size));
-  return http(`/api/projects?${q.toString()}`);
+  return http(`/api/projects?${q.toString()}`, signal ? { signal } : undefined);
 }
 
 /**
