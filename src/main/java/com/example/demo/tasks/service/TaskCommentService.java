@@ -12,6 +12,8 @@ import com.example.demo.notifications.service.NotificationService;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.tasks.dtos.CommentPageResponse;
+import com.example.demo.tasks.dtos.CommentSearchPageResponse;
+import com.example.demo.tasks.dtos.CommentSearchResponse;
 import com.example.demo.tasks.dtos.TaskCommentResponse;
 import com.example.demo.tasks.entity.Task;
 import com.example.demo.tasks.entity.TaskComment;
@@ -31,9 +33,13 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +60,15 @@ public class TaskCommentService {
 
     @Value("${app.pagination.comments.max-size:50}")
     private int maxPageSize = 50;
+
+    @Value("${app.search.trgm-word-threshold:0.45}")
+    private double trgmWordThreshold = 0.45;
+
+    @Value("${app.search.comments.default-size:8}")
+    private int defaultSearchSize = 8;
+
+    @Value("${app.search.comments.max-size:20}")
+    private int maxSearchSize = 20;
 
     private final TaskCommentRepository commentRepository;
     private final TaskRepository taskRepository;
@@ -88,16 +103,53 @@ public class TaskCommentService {
     }
 
     public CommentPageResponse listPage(UUID taskId, String cursor, Integer size) {
+        return listPage(taskId, cursor, size, null);
+    }
+
+    public CommentPageResponse listPage(UUID taskId, String cursor, Integer size, String q) {
         requireVisibleTask(taskId);
         CursorCodec.Cursor decoded = CursorCodec.decode(cursor);
         int max = Math.max(maxPageSize, 1);
         int def = Math.min(Math.max(defaultPageSize, 1), max);
         int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
 
-        PageRequest pageable = PageRequest.of(0, safeSize + 1);
-        List<TaskComment> fetched = decoded != null
-                ? commentRepository.findOlderByTaskIdWithAuthor(taskId, decoded.createdAt(), decoded.id(), pageable)
-                : commentRepository.findLatestByTaskIdWithAuthor(taskId, pageable);
+        SearchQueryParser.ParsedSearchQuery parsed = SearchQueryParser.parse(q);
+        List<TaskComment> fetched;
+        if (parsed == null) {
+            PageRequest pageable = PageRequest.of(0, safeSize + 1);
+            fetched = decoded != null
+                    ? commentRepository.findOlderByTaskIdWithAuthor(taskId, decoded.createdAt(), decoded.id(), pageable)
+                    : commentRepository.findLatestByTaskIdWithAuthor(taskId, pageable);
+        } else {
+            if (parsed.typoEligible()) {
+                commentRepository.setTrgmWordSimilarityThreshold(trgmWordThreshold);
+            }
+            List<UUID> ids = commentRepository.searchInTaskIds(
+                    taskId,
+                    decoded != null ? decoded.createdAt() : null,
+                    decoded != null ? decoded.id() : null,
+                    parsed.lower(),
+                    parsed.likePattern(),
+                    parsed.tsQuery(),
+                    parsed.typoEligible(),
+                    safeSize + 1
+            );
+            if (ids.isEmpty()) {
+                return new CommentPageResponse(List.of(), safeSize, null, false);
+            }
+            List<TaskComment> hydrated = commentRepository.findAllByIdInWithAuthor(ids);
+            Map<UUID, TaskComment> byId = new HashMap<>(hydrated.size());
+            for (TaskComment comment : hydrated) {
+                byId.put(comment.getId(), comment);
+            }
+            fetched = new ArrayList<>(ids.size());
+            for (UUID id : ids) {
+                TaskComment comment = byId.get(id);
+                if (comment != null) {
+                    fetched.add(comment);
+                }
+            }
+        }
 
         boolean hasMore = fetched.size() > safeSize;
         List<TaskComment> slice = hasMore ? fetched.subList(0, safeSize) : fetched;
@@ -114,6 +166,73 @@ public class TaskCommentService {
                 nextCursor,
                 hasMore
         );
+    }
+
+    public CommentSearchPageResponse searchGlobal(String q, UUID projectId, Integer size) {
+        int max = Math.max(maxSearchSize, 1);
+        int def = Math.min(Math.max(defaultSearchSize, 1), max);
+        int safeSize = size == null ? def : Math.min(Math.max(size, 1), max);
+
+        SearchQueryParser.ParsedSearchQuery parsed = SearchQueryParser.parse(q);
+        if (parsed == null) {
+            return new CommentSearchPageResponse(List.of(), safeSize, false);
+        }
+        if (parsed.typoEligible()) {
+            commentRepository.setTrgmWordSimilarityThreshold(trgmWordThreshold);
+        }
+        UUID userId = securityContext.getCurrentUserId();
+        List<Object[]> rows = commentRepository.searchGlobal(
+                userId,
+                projectId,
+                parsed.lower(),
+                parsed.likePattern(),
+                parsed.tsQuery(),
+                parsed.typoEligible(),
+                safeSize + 1
+        );
+        boolean hasMore = rows.size() > safeSize;
+        List<Object[]> slice = hasMore ? rows.subList(0, safeSize) : rows;
+        List<CommentSearchResponse> items = new ArrayList<>(slice.size());
+        for (Object[] row : slice) {
+            items.add(new CommentSearchResponse(
+                    asUuid(row[0]),
+                    asUuid(row[1]),
+                    asUuid(row[2]),
+                    (String) row[3],
+                    (String) row[4],
+                    asUuid(row[5]),
+                    (String) row[6],
+                    (String) row[7],
+                    asInstant(row[8])
+            ));
+        }
+        return new CommentSearchPageResponse(items, safeSize, hasMore);
+    }
+
+    private static UUID asUuid(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof UUID uuid) {
+            return uuid;
+        }
+        return UUID.fromString(value.toString());
+    }
+
+    private static Instant asInstant(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        if (value instanceof Timestamp ts) {
+            return ts.toInstant();
+        }
+        return Instant.parse(value.toString());
     }
 
     @Transactional

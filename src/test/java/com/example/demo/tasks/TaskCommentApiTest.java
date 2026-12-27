@@ -312,6 +312,128 @@ class TaskCommentApiTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void inTaskCommentSearchSupportsStemmingSubstringTyposCursorAndDeniesOutsiders() throws Exception {
+        for (String body : new String[]{
+                "Platform migration plan approved for sprint 1",
+                "Unrelated note about lunch",
+                "Older platform rollback note",
+                "Fixing login redirect regressions"
+        }) {
+            mvc.perform(post("/api/tasks/{taskId}/comments", taskId).with(as(BOB))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"body":"%s"}""".formatted(body)))
+                    .andExpect(status().isCreated());
+        }
+
+        // Stemming match ("fix login" -> "Fixing login redirect regressions")
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("q", "fix login"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].body").value("Fixing login redirect regressions"));
+
+        // Substring match ("form" -> both platform comments, cursor paginated size=1)
+        MvcResult page1 = mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("q", "form").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].body").value("Older platform rollback note"))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.nextCursor").isNotEmpty())
+                .andReturn();
+        String cursor = JsonPath.read(page1.getResponse().getContentAsString(), "$.nextCursor");
+
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("q", "form").param("size", "1").param("cursor", cursor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].body").value("Platform migration plan approved for sprint 1"))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        // Typo tolerance ("platfrom" -> "platform")
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(ALICE))
+                        .param("q", "platfrom"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(2)));
+
+        // Non-member receives 404 even with q
+        mvc.perform(get("/api/tasks/{taskId}/comments", taskId).with(as(OUTSIDER))
+                        .param("q", "platform"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void globalCommentSearchReturnsHighlightedSnippetsFiltersByProjectAndEnforcesTenancy() throws Exception {
+        UUID otherProject = UUID.fromString("01f11400-0000-7000-8000-00000000e0e0");
+        jdbc.update("""
+                insert into projects (id, name, description, status, priority, start_date, due_date, key_prefix)
+                values (?, 'Outsider Project', 'desc', 'IN_PROGRESS', 'LOW', current_date, current_date + 5, 'OUT')""",
+                otherProject);
+        jdbc.update("insert into projects_users (project_id, user_id, role) values (?, ?, 'MANAGER')", otherProject, OUTSIDER);
+
+        MvcResult otherTaskRes = mvc.perform(post("/api/tasks").with(as(OUTSIDER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectId":"%s","title":"Secret task","status":"TODO"}""".formatted(otherProject)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String otherTaskId = JsonPath.read(otherTaskRes.getResponse().getContentAsString(), "$.id");
+
+        mvc.perform(post("/api/tasks/{taskId}/comments", taskId).with(as(BOB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"body":"Investigating the platform deployment timeout issue today"}"""))
+                .andExpect(status().isCreated());
+
+        mvc.perform(post("/api/tasks/{taskId}/comments", otherTaskId).with(as(OUTSIDER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"body":"Secret platform deployment token"}"""))
+                .andExpect(status().isCreated());
+
+        // Blank q returns empty without error
+        mvc.perform(get("/api/comments/search").with(as(ALICE)).param("q", "   "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(0)))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        // Alice sees only her project's comment with Unicode highlight markers
+        MvcResult hit = mvc.perform(get("/api/comments/search").with(as(ALICE))
+                        .param("q", "platform deploy"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].taskId").value(taskId))
+                .andExpect(jsonPath("$.items[0].taskKey").value("CORE-1"))
+                .andExpect(jsonPath("$.items[0].taskTitle").value("Add comments"))
+                .andExpect(jsonPath("$.items[0].authorUsername").value("Bob Jones"))
+                .andReturn();
+        String snippet = JsonPath.read(hit.getResponse().getContentAsString(), "$.items[0].snippet");
+        assertEquals(true, snippet.contains("\uE000") && snippet.contains("\uE001"),
+                "Expected FTS snippet to include Unicode highlight sentinels, got: " + snippet);
+
+        // Optional projectId filter returns empty for an unrelated project id
+        mvc.perform(get("/api/comments/search").with(as(ALICE))
+                        .param("q", "platform")
+                        .param("projectId", otherProject.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(0)));
+
+        // Typo match in global search
+        mvc.perform(get("/api/comments/search").with(as(ALICE))
+                        .param("q", "platfrom"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].taskId").value(taskId));
+
+        // Alice never sees Outsider's secret comment
+        mvc.perform(get("/api/comments/search").with(as(ALICE))
+                        .param("q", "token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(0)));
+    }
+
     private static RequestPostProcessor as(UUID userId) {
         return jwt().jwt(builder -> builder.subject(userId.toString()));
     }
