@@ -410,6 +410,9 @@ export default function Palette({
                 className={`palette-tab${isSelected ? ' active' : ''}`}
                 onClick={() => selectTab(t.key)}
               >
+                {t.key !== 'all' && (
+                  <span className={`palette-cat-dot cat-${t.key}`} aria-hidden="true" />
+                )}
                 <span>{t.label}</span>
                 {effectiveQuery && count > 0 && (
                   <span className="palette-tab-count">{count}</span>
@@ -434,8 +437,11 @@ export default function Palette({
                   className={isGroupStart && i > 0 ? 'palette-group-start' : undefined}
                 >
                   {isGroupStart && (
-                    <div className="palette-section-label" role="presentation">
-                      <span>{GROUP_TITLES[item.group]}</span>
+                    <div className={`palette-section-label cat-${item.group}`} role="presentation">
+                      <span className="palette-section-title">
+                        <span className={`palette-cat-dot cat-${item.group}`} aria-hidden="true" />
+                        <span>{GROUP_TITLES[item.group]}</span>
+                      </span>
                       <span className="palette-section-count">{groupCounts[item.group]}</span>
                     </div>
                   )}
@@ -481,7 +487,7 @@ export default function Palette({
                             </div>
                           )}
                         </div>
-                        <span className="palette-type-pill">{item.pill}</span>
+                        <span className={`palette-type-pill cat-${item.group}`}>{item.pill}</span>
                       </button>
                     );
                   })() : item.task ? (() => {
@@ -534,7 +540,7 @@ export default function Palette({
                             </div>
                           )}
                         </div>
-                        <span className="palette-type-pill">{item.pill}</span>
+                        <span className={`palette-type-pill cat-${item.group}`}>{item.pill}</span>
                       </button>
                     );
                   })() : item.comment ? (
@@ -568,7 +574,7 @@ export default function Palette({
                           <span>{item.comment.authorUsername || 'Member'}</span>
                         </div>
                       </div>
-                      <span className="palette-type-pill">{item.pill}</span>
+                      <span className={`palette-type-pill cat-${item.group}`}>{item.pill}</span>
                     </button>
                   ) : (
                     <button
@@ -581,7 +587,7 @@ export default function Palette({
                       <span className="palette-title">
                         {renderHighlightedText(item.label, effectiveQuery)}
                       </span>
-                      <span className="palette-type-pill">{item.pill}</span>
+                      <span className={`palette-type-pill cat-${item.group}`}>{item.pill}</span>
                     </button>
                   )}
                 </li>
@@ -594,7 +600,7 @@ export default function Palette({
           <span><kbd>↑↓</kbd> move</span>
           <span><kbd>↵</kbd> open</span>
           <span><kbd>Tab</kbd> category</span>
-          <span>Type <kbd>projects:</kbd> <kbd>tasks:</kbd> <kbd>comments:</kbd> to filter</span>
+          <span><kbd>Esc</kbd> close</span>
         </div>
       </div>
     </div>
