@@ -445,6 +445,38 @@
 }
 .inline-search-clear:hover { color: var(--txt); }
 
+.search-trigger {
+  height: 28px;
+  min-width: 176px;
+  padding: 0 8px 0 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: #6B7280;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  transition: border-color .12s var(--ease), background .12s var(--ease), color .12s var(--ease);
+}
+.search-trigger:hover {
+  border-color: var(--line-hi);
+  background: var(--raised);
+  color: var(--txt-dim);
+}
+.search-trigger > svg { color: var(--txt-mute); flex: none; }
+.search-trigger-kbd {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: var(--txt-mute);
+  border: 1px solid var(--line-hi);
+  background: var(--void);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
 /* ── Board & Full-Bleed Task List ── */
 .board {
   flex: 1;
