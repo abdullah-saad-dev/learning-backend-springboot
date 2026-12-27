@@ -391,10 +391,18 @@ export default function Palette({
               aria-label="Clear search"
               onClick={() => { setQuery(''); inputRef.current?.focus(); }}
             >
-              <CloseIcon size={12} />
+              Clear
             </button>
           )}
-          <kbd className="palette-kbd">esc</kbd>
+          <button
+            type="button"
+            className="palette-close"
+            title="Close (Esc)"
+            aria-label="Close search"
+            onClick={onClose}
+          >
+            <CloseIcon size={13} />
+          </button>
         </div>
 
         <div className="palette-tabs" role="tablist" aria-label="Search categories">

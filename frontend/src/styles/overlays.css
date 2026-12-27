@@ -68,25 +68,30 @@
 .palette-input-wrap input:focus { outline: none; }
 .palette-input-wrap input::placeholder { color: var(--txt-mute); }
 .palette-clear {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
+  display: inline-flex;
+  align-items: center;
   height: 22px;
+  padding: 0 7px;
   border-radius: 5px;
+  font-size: 11.5px;
   color: var(--txt-mute);
   flex: none;
+  transition: color .12s var(--ease), background .12s var(--ease);
 }
 .palette-clear:hover { color: var(--txt); background: var(--raised-hi); }
-.palette-kbd {
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: .04em;
-  color: var(--txt-mute);
-  border: 1px solid var(--line-hi);
-  background: var(--panel);
-  border-radius: 4px;
-  padding: 2px 6px;
+.palette-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--warn);
   flex: none;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.palette-close:hover {
+  color: #F27B5C;
+  background: rgba(224, 96, 63, 0.14);
 }
 
 .palette-tabs {
