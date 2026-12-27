@@ -1114,6 +1114,7 @@ export default function App() {
               hasMore={serverSearchActive ? searchHasMore : tasksHasMore}
               loadingMore={tasksLoadingMore}
               onLoadMore={handleLoadMoreTasks}
+              highlightQuery={trimmedQuery}
               emptyFor={emptyCopyFor({ query, filter, view, hasProjects: projects.length > 0 })}
             />
           )}

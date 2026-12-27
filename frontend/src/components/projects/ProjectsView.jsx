@@ -1,6 +1,7 @@
 import { roleClass, isLead } from '../../lib/roles.js';
 import { isTaskClosed } from '../../lib/tasks.js';
 import { fmtDate } from '../../lib/dates.js';
+import { renderHighlightedText } from '../../lib/highlight.jsx';
 import {
   ProjectCubeIcon,
   PriorityIcon,
@@ -97,9 +98,9 @@ export default function ProjectsView({
               >
                 <div role="cell" className="col-name">
                   <ProjectCubeIcon size={15} className={`cube-role ${rCls}`} />
-                  <span className="ptable-name">{project.name}</span>
+                  <span className="ptable-name">{renderHighlightedText(project.name, query)}</span>
                   {project.keyPrefix && (
-                    <span className="task-key">{project.keyPrefix}</span>
+                    <span className="task-key">{renderHighlightedText(project.keyPrefix, query)}</span>
                   )}
                 </div>
 
