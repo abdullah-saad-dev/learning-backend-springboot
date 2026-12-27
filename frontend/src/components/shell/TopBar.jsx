@@ -12,7 +12,6 @@ import {
   FilterIcon,
   SlidersIcon,
   PanelRightIcon,
-  CloseIcon,
   StatusIcon,
   PriorityIcon,
   CheckIcon
@@ -57,8 +56,7 @@ export default function TopBar({
   projectTaskCount = 0,
   showProjectSidebar = true,
   onToggleProjectSidebar,
-  query,
-  onQuery,
+  onOpenPalette,
   filter,
   onFilter,
   statusFilter,
@@ -256,26 +254,18 @@ export default function TopBar({
         </div>
 
         <div className="subbar-right">
-          {(isProjectsView || showTaskControls) && (
-            <div className="inline-search">
+          {onOpenPalette && (
+            <button
+              type="button"
+              className="search-trigger"
+              onClick={onOpenPalette}
+              aria-label="Search workspace"
+              title="Search projects, tasks, and comments (Ctrl+K)"
+            >
               <SearchIcon size={13} />
-              <input
-                value={query}
-                placeholder={isProjectsView ? 'Filter projects…' : 'Search…'}
-                onChange={(e) => onQuery(e.target.value)}
-                aria-label={isProjectsView ? 'Search projects' : 'Search tasks'}
-              />
-              {query && (
-                <button
-                  type="button"
-                  className="inline-search-clear"
-                  aria-label="Clear search"
-                  onClick={() => onQuery('')}
-                >
-                  <CloseIcon size={11} />
-                </button>
-              )}
-            </div>
+              <span>Search…</span>
+              <kbd className="search-trigger-kbd">Ctrl K</kbd>
+            </button>
           )}
 
           {showTaskControls && (
@@ -360,7 +350,7 @@ export default function TopBar({
                       ))}
                     </div>
 
-                    {(activeFilterCount > 0 || query) && (
+                    {(activeFilterCount > 0) && (
                       <>
                         <hr className="pop-div" />
                         <div className="pop-sec" style={{ paddingTop: '4px' }}>

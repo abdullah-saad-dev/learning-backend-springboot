@@ -13,7 +13,6 @@ import {
   statusMeta,
   priorityMeta
 } from '../../lib/tasks.js';
-import { renderHighlightedText } from '../../lib/highlight.jsx';
 
 const STATUS_MENU_ITEMS = (current) =>
   TASK_STATUSES.map((s) => ({
@@ -40,8 +39,7 @@ export default function TaskRow({
   selected,
   onSelect,
   onQuickStatus,
-  onQuickPriority,
-  highlightQuery = ''
+  onQuickPriority
 }) {
   const over = isOverdue(task);
   const currentStatus = task.status || (task.done ? 'DONE' : 'TODO');
@@ -82,9 +80,7 @@ export default function TaskRow({
       </span>
 
       {/* 2. Monospace task key */}
-      <span className="task-key">
-        {task.taskKey ? renderHighlightedText(task.taskKey, highlightQuery) : '—'}
-      </span>
+      <span className="task-key">{task.taskKey || '—'}</span>
 
       {/* 3. Status ring */}
       <span className="trow-slot">
@@ -108,7 +104,7 @@ export default function TaskRow({
       </span>
 
       {/* 4. Single-line title */}
-      <span className="ttitle">{renderHighlightedText(task.title, highlightQuery)}</span>
+      <span className="ttitle">{task.title}</span>
 
       {/* 5. Quiet right-aligned metadata */}
       <div className="trow-meta">

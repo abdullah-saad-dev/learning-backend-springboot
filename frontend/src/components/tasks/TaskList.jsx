@@ -63,7 +63,6 @@ export default function TaskList({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
-  highlightQuery = '',
   emptyFor
 }) {
   const [page, setPage] = useState(0);
@@ -199,7 +198,6 @@ export default function TaskList({
         onSelect={onSelect}
         onQuickStatus={onQuickStatus}
         onQuickPriority={onQuickPriority}
-        highlightQuery={highlightQuery}
       />
     );
   };

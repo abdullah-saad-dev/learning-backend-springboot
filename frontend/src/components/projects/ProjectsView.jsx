@@ -1,7 +1,6 @@
 import { roleClass, isLead } from '../../lib/roles.js';
 import { isTaskClosed } from '../../lib/tasks.js';
 import { fmtDate } from '../../lib/dates.js';
-import { renderHighlightedText } from '../../lib/highlight.jsx';
 import {
   ProjectCubeIcon,
   PriorityIcon,
@@ -19,23 +18,15 @@ function priorityLabel(p) {
 export default function ProjectsView({
   projects,
   tasks,
-  query,
   roleFilter,
   onOpenProject,
   onOpenMembers,
   onNewProject
 }) {
-  const needle = (query || '').trim().toLowerCase();
   const filtered = projects.filter((p) => {
     const lead = isLead(p.role);
     if (roleFilter === 'lead' && !lead) return false;
     if (roleFilter === 'member' && lead) return false;
-    if (needle) {
-      const inName = p.name?.toLowerCase().includes(needle);
-      const inDesc = p.description?.toLowerCase().includes(needle);
-      const inKey = p.keyPrefix?.toLowerCase().includes(needle);
-      if (!inName && !inDesc && !inKey) return false;
-    }
     return true;
   });
 
@@ -98,9 +89,9 @@ export default function ProjectsView({
               >
                 <div role="cell" className="col-name">
                   <ProjectCubeIcon size={15} className={`cube-role ${rCls}`} />
-                  <span className="ptable-name">{renderHighlightedText(project.name, query)}</span>
+                  <span className="ptable-name">{project.name}</span>
                   {project.keyPrefix && (
-                    <span className="task-key">{renderHighlightedText(project.keyPrefix, query)}</span>
+                    <span className="task-key">{project.keyPrefix}</span>
                   )}
                 </div>
 

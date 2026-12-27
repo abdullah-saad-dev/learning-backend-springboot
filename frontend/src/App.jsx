@@ -23,16 +23,12 @@ import ProfileSheet from './components/overlays/ProfileSheet.jsx';
 const DELETE_GRACE_SECONDS = 5;
 const TASKS_PAGE_SIZE = 50;
 
-function emptyCopyFor({ query, filter, view, hasProjects }) {
+function emptyCopyFor({ filter, view, hasProjects }) {
   if (!hasProjects) {
     return {
       title: 'No projects yet',
       body: 'Create your first project to start organizing and assigning tasks.'
     };
-  }
-  if (query) {
-    return { title: 'No task matches that search',
-             body: 'Try a shorter word, or clear the search to see the whole list.' };
   }
   if (filter === 'backlog') {
     return { title: 'No backlog tasks',
@@ -78,11 +74,6 @@ export default function App() {
   const [groupBy, setGroupBy] = useState(() => localStorage.getItem('managable.groupBy') || 'status');
   const [sortBy, setSortBy] = useState(() => localStorage.getItem('managable.sortBy') || 'priority');
   const [projectRoleFilter, setProjectRoleFilter] = useState('all');
-  const [query, setQuery] = useState('');
-  const [serverSearchTasks, setServerSearchTasks] = useState(null);
-  const [serverSearchKey, setServerSearchKey] = useState('');
-  const [searchPage, setSearchPage] = useState(0);
-  const [searchHasMore, setSearchHasMore] = useState(false);
   const [inspectorSearchIntent, setInspectorSearchIntent] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [conflictOn, setConflictOn] = useState(null);
@@ -378,39 +369,7 @@ export default function App() {
   }, []);
 
   const handleLoadMoreTasks = useCallback(async () => {
-    if (tasksLoadingMore) return;
-    const trimmedQuery = query.trim();
-    const isTaskView = view.type === 'mine' || view.type === 'all' || (view.type === 'project' && projectTab === 'tasks');
-    const activeSearchKey = isTaskView && trimmedQuery
-      ? `${view.type}:${view.id || ''}:${trimmedQuery}`
-      : '';
-    const usingServerSearch = Boolean(activeSearchKey && serverSearchTasks !== null && serverSearchKey === activeSearchKey);
-    if (usingServerSearch) {
-      if (!searchHasMore) return;
-      setTasksLoadingMore(true);
-      try {
-        const params = { q: trimmedQuery, page: searchPage + 1, size: TASKS_PAGE_SIZE };
-        if (view.type === 'mine' && meRef.current?.id) params.assigneeId = meRef.current.id;
-        else if (view.type === 'project' && view.id) params.projectId = view.id;
-        const res = await api.listTasksPage(params);
-        const content = Array.isArray(res) ? res : (res?.content || []);
-        const pageMeta = res?.page;
-        const totalPages = pageMeta?.totalPages ?? 1;
-        setSearchPage(pageMeta?.number ?? (searchPage + 1));
-        setSearchHasMore((pageMeta?.number ?? (searchPage + 1)) + 1 < totalPages);
-        setServerSearchTasks((prev) => {
-          const base = prev || [];
-          const seen = new Set(base.map((t) => t.id));
-          return [...base, ...content.filter((t) => !seen.has(t.id))];
-        });
-      } catch {
-        notify('Could not load more tasks.');
-      } finally {
-        setTasksLoadingMore(false);
-      }
-      return;
-    }
-    if (!tasksHasMore) return;
+    if (tasksLoadingMore || !tasksHasMore) return;
     setTasksLoadingMore(true);
     try {
       await fetchTasksForView(viewRef.current, { page: tasksPage + 1, append: true });
@@ -419,7 +378,7 @@ export default function App() {
     } finally {
       setTasksLoadingMore(false);
     }
-  }, [tasksLoadingMore, tasksHasMore, tasksPage, fetchTasksForView, notify, query, view, projectTab, serverSearchTasks, serverSearchKey, searchHasMore, searchPage]);
+  }, [tasksLoadingMore, tasksHasMore, tasksPage, fetchTasksForView, notify]);
 
   const reloadData = useCallback(async () => {
     const [p, t] = await Promise.all([
@@ -559,60 +518,12 @@ export default function App() {
   );
 
   const selected = useMemo(
-    () => tasks.find((t) => t.id === selectedId)
-      || (serverSearchTasks ? serverSearchTasks.find((t) => t.id === selectedId) : null)
-      || null,
-    [tasks, serverSearchTasks, selectedId]
-  );
-
-  const tasksById = useMemo(
-    () => Object.fromEntries(tasks.map((t) => [t.id, t])),
-    [tasks]
+    () => tasks.find((t) => t.id === selectedId) || null,
+    [tasks, selectedId]
   );
 
   const activeProject = view.type === 'project' ? projectsById[view.id] : null;
   const effectiveGroupBy = activeProject && groupBy === 'project' ? 'status' : groupBy;
-  const isTaskListView = view.type === 'mine' || view.type === 'all' || (view.type === 'project' && projectTab === 'tasks');
-  const trimmedQuery = query.trim();
-  const activeSearchKey = isTaskListView && trimmedQuery
-    ? `${view.type}:${view.id || ''}:${trimmedQuery}`
-    : '';
-  const serverSearchActive = Boolean(activeSearchKey && serverSearchTasks !== null && serverSearchKey === activeSearchKey);
-
-  // Debounced (500ms) server-side hybrid search for TopBar inline search on task views.
-  useEffect(() => {
-    if (!me || !activeSearchKey) {
-      setServerSearchTasks(null);
-      setServerSearchKey('');
-      setSearchPage(0);
-      setSearchHasMore(false);
-      return;
-    }
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      const params = { q: trimmedQuery, page: 0, size: TASKS_PAGE_SIZE, signal: abort.signal };
-      if (view.type === 'mine' && me.id) params.assigneeId = me.id;
-      else if (view.type === 'project' && view.id) params.projectId = view.id;
-      api.listTasksPage(params)
-        .then((res) => {
-          if (abort.signal.aborted) return;
-          const content = Array.isArray(res) ? res : (res?.content || []);
-          const pageMeta = res?.page;
-          const totalPages = pageMeta?.totalPages ?? 1;
-          setServerSearchTasks(content);
-          setServerSearchKey(activeSearchKey);
-          setSearchPage(pageMeta?.number ?? 0);
-          setSearchHasMore((pageMeta?.number ?? 0) + 1 < totalPages);
-        })
-        .catch((err) => {
-          if (err?.name === 'AbortError') return;
-        });
-    }, 500);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [me, activeSearchKey, trimmedQuery, view.type, view.id]);
 
   const scopedTasks = useMemo(() => {
     if (view.type === 'mine') return tasks.filter((t) => t.assigneeId === me?.id);
@@ -621,12 +532,7 @@ export default function App() {
   }, [tasks, view, me]);
 
   const visible = useMemo(() => {
-    let list = serverSearchActive
-      ? serverSearchTasks.map((t) => {
-          const local = tasksById[t.id];
-          return local && (local.version ?? -1) > (t.version ?? -1) ? local : t;
-        })
-      : scopedTasks;
+    let list = scopedTasks;
     if (filter === 'open') {
       list = list.filter((t) => {
         const st = t.status || (t.done ? 'DONE' : 'TODO');
@@ -642,18 +548,6 @@ export default function App() {
     }
     if (priorityFilter !== 'all') {
       list = list.filter((t) => (t.priority || 'NONE') === priorityFilter);
-    }
-    if (serverSearchActive) {
-      // Preserve PostgreSQL hybrid relevance ranking for active server search results.
-      return list;
-    }
-    const needle = trimmedQuery.toLowerCase();
-    if (needle) {
-      list = list.filter((t) =>
-        t.title?.toLowerCase().includes(needle)
-        || (t.taskKey && t.taskKey.toLowerCase().includes(needle))
-        || (t.details && t.details.toLowerCase().includes(needle))
-      );
     }
     const sorted = [...list];
     if (sortBy === 'priority') {
@@ -673,7 +567,7 @@ export default function App() {
       sorted.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     }
     return sorted;
-  }, [scopedTasks, serverSearchActive, serverSearchTasks, tasksById, filter, statusFilter, priorityFilter, trimmedQuery, sortBy, stickyTaskIds]);
+  }, [scopedTasks, filter, statusFilter, priorityFilter, sortBy, stickyTaskIds]);
 
   /**
    * Optimistic toggle with per-task request serialization and in-place sticky visibility:
@@ -1033,7 +927,7 @@ export default function App() {
             : 0}
           showProjectSidebar={showProjectSidebar}
           onToggleProjectSidebar={() => setShowProjectSidebar((v) => !v)}
-          query={query} onQuery={setQuery}
+          onOpenPalette={() => setPaletteOpen(true)}
           filter={filter} onFilter={handleFilterChange}
           statusFilter={statusFilter}
           onStatusFilter={(next) => { setStatusFilter(next); setStickyTaskIds(new Set()); }}
@@ -1046,7 +940,6 @@ export default function App() {
           projectRoleFilter={projectRoleFilter}
           onProjectRoleFilter={setProjectRoleFilter}
           onResetFilters={() => {
-            setQuery('');
             setStatusFilter('all');
             setPriorityFilter('all');
             setStickyTaskIds(new Set());
@@ -1072,7 +965,6 @@ export default function App() {
             <ProjectsView
               projects={projects}
               tasks={tasks}
-              query={query}
               roleFilter={projectRoleFilter}
               onOpenProject={(projId) => goTo({ type: 'project', id: projId }, 'overview')}
               onOpenMembers={(proj) => {
@@ -1111,11 +1003,10 @@ export default function App() {
               onQuickPriority={quickPriority}
               onNewTask={(defaultStatus = 'TODO') => handleOpenNewTask(activeProject?.id, defaultStatus)}
               onNewProject={() => setNewProjectOpen(true)}
-              hasMore={serverSearchActive ? searchHasMore : tasksHasMore}
+              hasMore={tasksHasMore}
               loadingMore={tasksLoadingMore}
               onLoadMore={handleLoadMoreTasks}
-              highlightQuery={trimmedQuery}
-              emptyFor={emptyCopyFor({ query, filter, view, hasProjects: projects.length > 0 })}
+              emptyFor={emptyCopyFor({ filter, view, hasProjects: projects.length > 0 })}
             />
           )}
 
@@ -1139,7 +1030,6 @@ export default function App() {
               }}
               onUpdated={(updated) => {
                 setTasks((all) => all.map((t) => (t.id === updated.id ? updated : t)));
-                setServerSearchTasks((prev) => (prev ? prev.map((t) => (t.id === updated.id ? updated : t)) : prev));
                 refreshCounts();
                 notify('Task saved.');
               }}
@@ -1177,8 +1067,7 @@ export default function App() {
               .catch(() => {});
           }}
           onSelectComment={async (hit, searchQuery) => {
-            let targetTask = tasks.find((t) => t.id === hit.taskId)
-              || (serverSearchTasks ? serverSearchTasks.find((t) => t.id === hit.taskId) : null);
+            let targetTask = tasks.find((t) => t.id === hit.taskId);
             if (!targetTask) {
               try {
                 targetTask = await api.getTask(hit.taskId);
