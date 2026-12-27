@@ -340,7 +340,8 @@ export default function Palette({
     inputRef.current?.focus();
   }
 
-  function onKeyDown(e) {
+  const onKeyDownRef = useRef(null);
+  onKeyDownRef.current = (e) => {
     if (e.key === 'Tab') {
       e.preventDefault();
       const idx = TABS.findIndex((t) => t.key === effectiveTab);
@@ -360,9 +361,16 @@ export default function Palette({
       items[active].run();
       onClose();
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       onClose();
     }
-  }
+  };
+
+  useEffect(() => {
+    const handleKey = (e) => onKeyDownRef.current?.(e);
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
 
   const emptyMessage = effectiveQuery
     ? `No ${effectiveTab === 'all' ? 'results' : effectiveTab} match “${effectiveQuery}”.`
@@ -382,7 +390,6 @@ export default function Palette({
             aria-label="Search workspace"
             placeholder="Search projects, tasks, comments, or commands…"
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
           />
           {query && (
             <button
