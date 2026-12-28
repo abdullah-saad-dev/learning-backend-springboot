@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
@@ -18,6 +19,7 @@ import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthen
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -34,7 +36,8 @@ public class SecurityConfig {
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            JwtAuthenticationConverter jwtAuthenticationConverter,
                                            AuthenticationEntryPoint authenticationEntryPoint,
-                                           AccessDeniedHandler accessDeniedHandler) {
+                                           AccessDeniedHandler accessDeniedHandler,
+                                           Environment environment) {
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(Customizer.withDefaults())
@@ -54,6 +57,7 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health/**", "/actuator/info").permitAll()
+                        .requestMatchers(prometheusOnManagementPort(environment)).permitAll()
                         .requestMatchers("/actuator/metrics", "/actuator/metrics/**", "/actuator/prometheus").hasRole("ADMIN")
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html", "/docs", "/docs/**").permitAll()
@@ -117,5 +121,26 @@ public class SecurityConfig {
     @Bean
     Clock clock() {
         return Clock.systemUTC();
+    }
+
+    /**
+     * Allows unauthenticated Prometheus scraping only on the dedicated internal
+     * management port when it is distinct from the public application port.
+     */
+    private static RequestMatcher prometheusOnManagementPort(Environment environment) {
+        return request -> {
+            if (!"/actuator/prometheus".equals(request.getRequestURI())) {
+                return false;
+            }
+            Integer mgmtPort = environment.getProperty("local.management.port", Integer.class);
+            if (mgmtPort == null) {
+                mgmtPort = environment.getProperty("management.server.port", Integer.class);
+            }
+            Integer appPort = environment.getProperty("local.server.port", Integer.class);
+            if (appPort == null) {
+                appPort = environment.getProperty("server.port", Integer.class, 8080);
+            }
+            return mgmtPort != null && !mgmtPort.equals(appPort) && request.getLocalPort() == mgmtPort;
+        };
     }
 }

@@ -44,7 +44,7 @@ COPY --from=build /workspace/target/*.jar app.jar
 
 USER spring:spring
 
-EXPOSE 8080
+EXPOSE 8080 8090
 
 # Let the JVM respect container memory limits.
 ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0"

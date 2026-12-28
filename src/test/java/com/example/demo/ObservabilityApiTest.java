@@ -1,6 +1,11 @@
 package com.example.demo;
 
+import com.example.demo.auth.entity.User;
+import com.example.demo.auth.enums.Role;
+import com.example.demo.auth.service.JwtService;
 import com.example.demo.notifications.service.NotificationSseBroker;
+import com.jayway.jsonpath.DocumentContext;
+import com.jayway.jsonpath.JsonPath;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -9,27 +14,24 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.test.web.server.LocalManagementPort;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-@AutoConfigureMockMvc
-@Import({PostgresTestContainer.class, MockMvcSecurity.class})
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "management.server.port=0"
+)
+@Import(PostgresTestContainer.class)
 class ObservabilityApiTest {
 
     private static final UUID ALICE = UUID.fromString("01f11500-0000-7000-8000-00000000a11c");
@@ -38,8 +40,15 @@ class ObservabilityApiTest {
     private static final UUID PROJECT = UUID.fromString("01f11500-0000-7000-8000-00000000a11d");
     private static final UUID TASK = UUID.fromString("01f11500-0000-7000-8000-00000000a11e");
 
+    private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    @LocalServerPort
+    private int serverPort;
+    @LocalManagementPort
+    private int managementPort;
+
     @Autowired
-    private MockMvc mvc;
+    private JwtService jwtService;
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
@@ -55,6 +64,8 @@ class ObservabilityApiTest {
 
     @BeforeEach
     void setUp() {
+        sseRedisCircuitBreaker.reset();
+        avatarStorageCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -81,45 +92,54 @@ class ObservabilityApiTest {
 
     @Test
     void healthReportsDegradedHttp200WithoutLeakingDetailsToNonAdmins() throws Exception {
+        String userToken = tokenFor(BOB, Role.USER);
+        String adminToken = tokenFor(ADMIN, Role.ADMIN);
+
         // Healthy: public & ROLE_USER see UP without components; ADMIN sees full breakdown
-        mvc.perform(get("/actuator/health"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("UP"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("UP"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("UP"))
-                .andExpect(jsonPath("$.components.db.status").value("UP"))
-                .andExpect(jsonPath("$.components.sseRedis.status").value("UP"))
-                .andExpect(jsonPath("$.components.sseRedis.details.mode").value("redis"))
-                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("CLOSED"))
-                .andExpect(jsonPath("$.components.avatarStorage.status").value("UP"))
-                .andExpect(jsonPath("$.components.avatarStorage.details.circuitState").value("CLOSED"));
+        HttpResponse<String> pubUp = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubUp.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubUp.body(), "$.status")).isEqualTo("UP");
+        assertThat(pubUp.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userUp = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userUp.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userUp.body(), "$.status")).isEqualTo("UP");
+        assertThat(userUp.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminUp = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminUp.statusCode()).isEqualTo(200);
+        DocumentContext adminUpDoc = JsonPath.parse(adminUp.body());
+        assertThat(adminUpDoc.<String>read("$.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.db.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.sseRedis.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.sseRedis.details.mode")).isEqualTo("redis");
+        assertThat(adminUpDoc.<String>read("$.components.sseRedis.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.avatarStorage.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.avatarStorage.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
 
-        // Open circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
+        // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(0.0);
 
-        mvc.perform(get("/actuator/health"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components.sseRedis.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components.sseRedis.details.mode").value("local-fallback"))
-                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("OPEN"));
+        HttpResponse<String> pubRedisDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubRedisDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubRedisDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubRedisDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userRedisDown = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userRedisDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userRedisDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(userRedisDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminRedisDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminRedisDown.statusCode()).isEqualTo(200);
+        DocumentContext adminRedisDoc = JsonPath.parse(adminRedisDown.body());
+        assertThat(adminRedisDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminRedisDoc.<String>read("$.components.sseRedis.status")).isEqualTo("DEGRADED");
+        assertThat(adminRedisDoc.<String>read("$.components.sseRedis.details.mode")).isEqualTo("local-fallback");
+        assertThat(adminRedisDoc.<String>read("$.components.sseRedis.details.circuitState")).isEqualTo("OPEN");
 
         sseRedisCircuitBreaker.reset();
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
@@ -128,65 +148,80 @@ class ObservabilityApiTest {
         avatarStorageCircuitBreaker.transitionToOpenState();
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(0.0);
 
-        mvc.perform(get("/actuator/health"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components").doesNotExist());
-        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components.avatarStorage.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.components.avatarStorage.details.circuitState").value("OPEN"));
+        HttpResponse<String> pubStorageDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubStorageDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubStorageDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubStorageDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userStorageDown = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userStorageDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userStorageDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(userStorageDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminStorageDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminStorageDown.statusCode()).isEqualTo(200);
+        DocumentContext adminStorageDoc = JsonPath.parse(adminStorageDown.body());
+        assertThat(adminStorageDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminStorageDoc.<String>read("$.components.avatarStorage.status")).isEqualTo("DEGRADED");
+        assertThat(adminStorageDoc.<String>read("$.components.avatarStorage.details.circuitState")).isEqualTo("OPEN");
 
         avatarStorageCircuitBreaker.reset();
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
-    void actuatorMetricsAndPrometheusRequireAdminWhileHealthStaysPublic() throws Exception {
-        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
-        mvc.perform(get("/actuator/info")).andExpect(status().isOk());
+    void prometheusIsIsolatedOnManagementPortWhileMetricsRequireAdmin() throws Exception {
+        String userToken = tokenFor(BOB, Role.USER);
+        String adminToken = tokenFor(ADMIN, Role.ADMIN);
 
-        for (String endpoint : new String[]{"/actuator/metrics", "/actuator/metrics/sse.emitters.active", "/actuator/prometheus"}) {
-            mvc.perform(get(endpoint))
-                    .andExpect(status().isUnauthorized());
-            mvc.perform(get(endpoint).with(asRole(BOB, "ROLE_USER")))
-                    .andExpect(status().isForbidden());
-            mvc.perform(get(endpoint).with(asRole(ADMIN, "ROLE_ADMIN")))
-                    .andExpect(status().isOk());
+        assertThat(serverPort).isNotEqualTo(managementPort);
+
+        // Main app port must NOT expose /actuator/prometheus unauthenticated or even to admins
+        assertThat(get(appUrl("/actuator/prometheus"), null).statusCode()).isEqualTo(401);
+        assertThat(get(appUrl("/actuator/prometheus"), adminToken).statusCode()).isEqualTo(404);
+
+        // Management port serves health, info, and prometheus scrape without a JWT
+        assertThat(get(mgmtUrl("/actuator/health"), null).statusCode()).isEqualTo(200);
+        assertThat(get(mgmtUrl("/actuator/info"), null).statusCode()).isEqualTo(200);
+        assertThat(get(mgmtUrl("/actuator/prometheus"), null).statusCode()).isEqualTo(200);
+
+        // Detailed /actuator/metrics endpoints stay restricted to ROLE_ADMIN
+        for (String endpoint : new String[]{"/actuator/metrics", "/actuator/metrics/sse.emitters.active"}) {
+            assertThat(get(mgmtUrl(endpoint), null).statusCode()).isEqualTo(401);
+            assertThat(get(mgmtUrl(endpoint), userToken).statusCode()).isEqualTo(403);
+            assertThat(get(mgmtUrl(endpoint), adminToken).statusCode()).isEqualTo(200);
         }
     }
 
     @Test
     void customApplicationMetricsTrackSseCommentsAndNotificationsAndScrapeInPrometheusFormat() throws Exception {
+        String aliceToken = tokenFor(ALICE, Role.USER);
+        String adminToken = tokenFor(ADMIN, Role.ADMIN);
+
         double commentsBefore = meterRegistry.get("comments.created").counter().count();
         double mentionsBefore = meterRegistry.get("notifications.created").tag("type", "task_mentioned").counter().count();
 
         sseBroker.subscribe(BOB);
 
-        mvc.perform(get("/actuator/metrics/sse.emitters.active").with(asRole(ADMIN, "ROLE_ADMIN")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.measurements[0].value").value(1.0));
+        HttpResponse<String> gaugeRes = get(mgmtUrl("/actuator/metrics/sse.emitters.active"), adminToken);
+        assertThat(gaugeRes.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<Double>read(gaugeRes.body(), "$.measurements[0].value")).isEqualTo(1.0);
 
-        mvc.perform(post("/api/tasks/{taskId}/comments", TASK)
-                        .with(asRole(ALICE, "ROLE_USER"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"body":"Hey @Bob please check the new metrics"}"""))
-                .andExpect(status().isCreated());
+        HttpResponse<String> commentRes = postJson(
+                appUrl("/api/tasks/" + TASK + "/comments"),
+                aliceToken,
+                """
+                        {"body":"Hey @Bob please check the new metrics"}"""
+        );
+        assertThat(commentRes.statusCode()).isEqualTo(201);
 
         assertThat(meterRegistry.get("comments.created").counter().count()).isEqualTo(commentsBefore + 1.0);
         assertThat(meterRegistry.get("notifications.created").tag("type", "task_mentioned").counter().count())
                 .isEqualTo(mentionsBefore + 1.0);
 
-        MvcResult prometheusResult = mvc.perform(get("/actuator/prometheus").with(asRole(ADMIN, "ROLE_ADMIN")))
-                .andExpect(status().isOk())
-                .andReturn();
-        String scrape = prometheusResult.getResponse().getContentAsString();
+        HttpResponse<String> prometheusResult = get(mgmtUrl("/actuator/prometheus"), null);
+        assertThat(prometheusResult.statusCode()).isEqualTo(200);
+        String scrape = prometheusResult.body();
         assertThat(scrape)
                 .contains("sse_emitters_active")
                 .contains("sse_emitters_users_active")
@@ -204,6 +239,7 @@ class ObservabilityApiTest {
                 .contains("storage_avatars_health")
                 .contains("resilience4j_circuitbreaker_state")
                 .contains("resilience4j_circuitbreaker_not_permitted_calls_total")
+                .contains("http_server_requests_seconds_bucket")
                 .contains("notifications_total")
                 .contains("comments_total")
                 .contains("notifications_email_sent_total")
@@ -211,10 +247,33 @@ class ObservabilityApiTest {
                 .contains("sweep_deleted_total");
     }
 
-    private static RequestPostProcessor asRole(UUID userId, String role) {
-        return jwt()
-                .jwt(builder -> builder.subject(userId.toString()))
-                .authorities(new SimpleGrantedAuthority(role));
+    private String appUrl(String path) {
+        return "http://localhost:" + serverPort + path;
+    }
+
+    private String mgmtUrl(String path) {
+        return "http://localhost:" + managementPort + path;
+    }
+
+    private String tokenFor(UUID userId, Role role) {
+        return jwtService.generateToken(User.builder().id(userId).role(role).build());
+    }
+
+    private HttpResponse<String> get(String url, String bearerToken) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).GET();
+        if (bearerToken != null) {
+            builder.header("Authorization", "Bearer " + bearerToken);
+        }
+        return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> postJson(String url, String bearerToken, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .header("Authorization", "Bearer " + bearerToken)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private void insertUser(UUID id, String username, String email, String role) {
