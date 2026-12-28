@@ -5,6 +5,8 @@ import com.example.demo.auth.exceptions.InvalidOtpException;
 import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.project.exceptions.ProjectConflictException;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
+import com.example.demo.storage.exceptions.AvatarStorageUnavailableException;
+import com.example.demo.storage.exceptions.InvalidAvatarException;
 import com.example.demo.tasks.exceptions.CommentNotFoundException;
 import com.example.demo.tasks.exceptions.InvalidAssigneeException;
 import com.example.demo.tasks.exceptions.TaskConflictException;
@@ -19,6 +21,7 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
  * Lowest precedence on purpose: Spring's own ProblemDetails advice must get first refusal on
@@ -91,6 +94,35 @@ public class ApiExceptionHandler {
                 .addKeyValue("error", ex.getMessage())
                 .log();
         return problem(HttpStatus.BAD_REQUEST, "Invalid verification code", ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidAvatarException.class)
+    public ProblemDetail handle(InvalidAvatarException ex) {
+        log.atDebug()
+                .setMessage("avatar upload rejected")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.BAD_REQUEST, "Invalid avatar image", ex.getMessage());
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ProblemDetail handle(MaxUploadSizeExceededException ex) {
+        log.atDebug()
+                .setMessage("multipart upload exceeded maximum size")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.PAYLOAD_TOO_LARGE, "File too large",
+                "Avatar image exceeds maximum allowed size of 2 MB.");
+    }
+
+    @ExceptionHandler(AvatarStorageUnavailableException.class)
+    public ProblemDetail handle(AvatarStorageUnavailableException ex) {
+        log.atWarn()
+                .setMessage("avatar object storage unavailable")
+                .setCause(ex)
+                .log();
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Storage unavailable",
+                "Avatar storage is temporarily unavailable. Please try again later.");
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
