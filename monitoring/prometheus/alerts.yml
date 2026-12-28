@@ -46,6 +46,24 @@ groups:
           summary: "avatar-storage circuit breaker is OPEN"
           description: "Resilience4j circuit breaker avatar-storage on {{ $labels.instance }} is open; avatar uploads return 503."
 
+      - alert: AuthRevocationDegraded
+        expr: auth_revocation_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "JWT revocation store is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} is failing open on JWT revocation checks and relying on short token TTL."
+
+      - alert: AuthRevocationCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="auth-revocation",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "auth-revocation circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker auth-revocation on {{ $labels.instance }} is open; JWT validation fails open."
+
       - alert: OutboxEmailFailuresDetected
         expr: increase(notifications_email_failures_total[5m]) > 0
         for: 0m
