@@ -14,7 +14,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 |---|---|---|---|---|
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Kafka (with DLT) or Amazon SQS (Visibility Timeout + DLQ), deliver via AWS SES, and use idempotency keys | Medium |
 | **Observability (Grafana Dashboards — Partial)** | Management port 8090, Prometheus + Alertmanager running locally, Grafana provisioning/dashboard JSON written and validated | Grafana image not yet pulled or visually verified end-to-end (paused to conserve bandwidth) | Pull `grafana/grafana` (or `grafana/grafana-oss`) and verify provisioned dashboard + live alert firing | Medium |
-| **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 
 ---
@@ -38,9 +37,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 
 #### 3. Security & Observability
 
-- **Stateless JWT Revocation Window**
-  - *Problem:* Access tokens stay valid for `app.jwt.ttl-minutes` (15m) even after logout or role demotion.
-  - *Upgrade:* Accept the short TTL for normal flows, or add a Redis `jti`/user-revocation timestamp check for high-security deployments.
 - **Distributed Rate Limiting**
   - *Problem:* `limit_req_zone` in `frontend/nginx.conf` is local to a single Nginx instance.
   - *Upgrade:* Move auth/API rate limits to Redis-backed sliding windows if running multiple edge proxies.
@@ -60,6 +56,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **SSE Connection Caps** | Global per-user cap (3) via atomic Redis Lua registry + cross-replica `event: replaced` eviction (local cap fallback if Redis is unreachable) + per-IP cap (20) in Nginx | Distributed edge limits when running multiple Nginx nodes |
 | **Multi-Instance SSE (Redis Pub/Sub)** | Clean Architecture ports (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`) with Redis Pub/Sub adapters (`notifications`, `comments`, `evictions`), `LocalSseEmitterStore`, `SseMetrics`, graceful local fallback on Redis errors, and optional 2-replica `docker-compose.scale.yml` | In-flight Pub/Sub pushes are best-effort; reconnect replay via `Last-Event-ID` covers missed persisted notifications |
 | **Avatar File Storage (AWS S3 SDK v2 + MinIO)** | Clean Architecture `AvatarStorage` port + `S3AvatarStorage` adapter (protected by `avatar-storage` Resilience4j circuit breaker), pure-JDK `AvatarImageProcessor` (256×256 JPEG sanitizer stripping EXIF), `POST/DELETE /auth/me/avatar`, immutable UUID keys (`/avatars/...` proxied via Vite/Nginx), non-fatal `DEGRADED` health indicator, and `cgr.dev/chainguard/minio` in Compose/Testcontainers | Swap env vars to point at real AWS S3 / Cloudflare R2 + CDN in production |
+| **Immediate JWT Revocation (Redis)** | Clean Architecture `AccessTokenRevocationStore` port + `RedisAccessTokenRevocationStore` adapter (1-round-trip `MGET` checking `jti` denylist + millisecond `revoked-before` user timestamp), fail-open `auth-revocation` Resilience4j circuit breaker, idempotent `POST /auth/logout`, `POST /auth/logout-all`, refresh-token theft revocation, and `DEGRADED` health reporting | Role-demotion hook when an admin role-management endpoint is added |
 | **Transactional Outbox (Notification Emails)** | PostgreSQL `outbox_events` table + `FOR UPDATE SKIP LOCKED` relay (`OutboxRelayService`): retries with backoff (`SENT` 24h, `FAILED` 7d cleanup) | Live SSE pushes remain in-memory (see pending section above) |
 | **Async Executor Bounds** | Custom bounded `ThreadPoolTaskExecutor` (`AsyncConfig`: core 2, max 4, queue 100), graceful shutdown, MDC `requestId` propagation, SMTP socket timeouts, rejected outbox rows reset to `PENDING` | Tune pool sizes from real traffic metrics |
 | **Activity Log Indexing** | First-class nullable `audit_logs.project_id` column (`V18`) with backfill and partial index `(project_id, created_at DESC, id DESC) WHERE project_id IS NOT NULL` | Monthly partitioning as table grows (see pending section) |
@@ -96,6 +93,11 @@ Pending items appear at the top; completed improvements are listed at the bottom
   - `AvatarService` uploads to object storage **outside any DB transaction** (never holds a HikariCP connection during S3 I/O), updates `users.avatar_url` in a short `TransactionTemplate`, performs compensating deletion if the DB update fails, and deletes the previous managed object best-effort after commit.
   - `S3AvatarStorage` uses the real AWS S3 Java SDK v2 pointed at `cgr.dev/chainguard/minio:latest` locally (with lazy non-fatal bucket creation and public-read policy scoped strictly to `avatars/*`). Every upload gets a fresh UUID key (`avatars/<userId>/<uuid>.jpg`) with `Cache-Control: public, max-age=31536000, immutable` — zero stale avatars and 1-year browser caching, proxied same-origin at `/avatars/...` by Vite and Nginx.
   - Protected by the `avatar-storage` Resilience4j circuit breaker (returning RFC 7807 `503` on active upload failure while keeping profile text edits and the rest of the app working) and monitored via `AvatarStorageHealthIndicator` (`UP`/`DEGRADED` HTTP `200`, `ROLE_ADMIN` details) and `storage_avatars_*` Prometheus metrics.
+- **Immediate JWT Revocation (Redis Denylist + User Timestamp)** (`auth/revocation/*`, `auth/infrastructure/redis/*`, `JwtService.java`, `JwtConfig.java`, `SecurityConfig.java`, `AuthController.java`, `AuthService.java`, `RefreshTokenService.java`)
+  - Every minted access JWT carries a unique `jti` UUID and millisecond `iat_ms` claim (avoiding whole-second `iat` ambiguity during same-second logout-all + re-login).
+  - Single-device `POST /auth/logout` denylists only that device's `jti` (`TTL = remaining expiry + 60s skew buffer`) so other devices stay signed in. `SecurityConfig` skips filter-level Bearer auth strictly on `/auth/logout` so repeating logout with an expired or already-revoked token remains idempotent (`204`).
+  - `POST /auth/logout-all` and refresh-token reuse detection (`RefreshTokenService`) set a per-user millisecond `revoked-before` timestamp (`TTL = 15m + 60s skew buffer`) invalidating every existing access token immediately while letting subsequent logins succeed right away.
+  - Validation checks both keys in **1 Redis `MGET` round-trip** inside `JwtRevocationValidator` (`DelegatingOAuth2TokenValidator`), protected by the `auth-revocation` Resilience4j circuit breaker with **fail-open** fallback (keeping signature/expiry/role validation active, incrementing `auth.revocation.fail_open`, and reporting `DEGRADED` HTTP `200` via `AuthRevocationHealthIndicator`).
 - **SSE Connection Caps** (`LocalSseEmitterStore.java`, `RedisSseConnectionRegistry.java`, `frontend/nginx.conf`)
   - Enforces `app.sse.max-connections-per-user=3` globally across replicas via Redis (evicting the oldest stream with `event: replaced` before completing it so the old tab stops reconnecting). Nginx additionally caps active streams at 20 per IP.
 - **Transactional Outbox Pattern (Notification Emails)** (`NotificationEventListener.java`, `OutboxRelayService.java`, `V17__create_outbox_events_table.sql`, `SweepingService.java`)
@@ -166,6 +168,14 @@ app.storage.s3.circuit-breaker.sliding-window-size=6
 app.storage.s3.circuit-breaker.failure-rate-threshold=50
 app.storage.s3.circuit-breaker.wait-duration-in-open-state=15s
 app.storage.s3.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
+
+app.auth.revocation.key-prefix=managable:auth:revoked
+app.auth.revocation.clock-skew-buffer=60s
+app.auth.revocation.circuit-breaker.minimum-number-of-calls=3
+app.auth.revocation.circuit-breaker.sliding-window-size=6
+app.auth.revocation.circuit-breaker.failure-rate-threshold=50
+app.auth.revocation.circuit-breaker.wait-duration-in-open-state=15s
+app.auth.revocation.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
 
 spring.data.redis.host=${SPRING_DATA_REDIS_HOST:localhost}
 spring.data.redis.port=${SPRING_DATA_REDIS_PORT:6379}

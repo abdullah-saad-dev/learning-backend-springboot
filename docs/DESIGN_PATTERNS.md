@@ -8,11 +8,11 @@ An interview-ready catalog of the **Clean Architecture**, **SOLID**, **Gang of F
 
 | Pattern | Category | Primary Classes | Problem Solved |
 |---|---|---|---|
-| **Ports & Adapters (Hexagonal)** | Architecture | `notifications/sse/port/*` ↔ `notifications/infrastructure/redis/*`; `storage/port/AvatarStorage` ↔ `storage/infrastructure/s3/*` | Keeps SSE and avatar storage decoupled from Redis/AWS SDKs so providers swap cleanly |
-| **Adapter** | GoF Structural | `RedisSseEventPublisher`, `RedisSseConnectionRegistry`, `RedisSseMessageListener`, `S3AvatarStorage`, `AppUserDetails` / `AppUserDetailsService` | Translates external SDKs (Redis, AWS S3 v2, Spring Security) to internal contracts |
+| **Ports & Adapters (Hexagonal)** | Architecture | `notifications/sse/port/*` ↔ `notifications/infrastructure/redis/*`; `storage/port/AvatarStorage` ↔ `storage/infrastructure/s3/*`; `auth/revocation/port/AccessTokenRevocationStore` ↔ `auth/infrastructure/redis/*` | Keeps SSE, storage, and JWT revocation decoupled from Redis/AWS SDKs |
+| **Adapter** | GoF Structural | `RedisSseEventPublisher`, `RedisSseConnectionRegistry`, `RedisSseMessageListener`, `S3AvatarStorage`, `RedisAccessTokenRevocationStore`, `AppUserDetails` / `AppUserDetailsService` | Translates external SDKs (Redis, AWS S3 v2, Spring Security) to internal contracts |
 | **Observer / Event-Driven** | GoF Behavioral | `AuditEvent` → `AuditLogService`, `InAppNotificationEventListener`, `NotificationEventListener`; `NotificationPushEvent` / `TaskCommentPushEvent` → `NotificationSseBroker` | Decouples domain mutations from auditing, inbox writes, emails, and live SSE |
 | **Decorator** | GoF Structural | `AsyncConfig.mdcTaskDecorator()`, Resilience4j `CircuitBreaker` in `RedisSseEventPublisher` / `RedisSseConnectionRegistry` | Adds MDC correlation propagation and circuit breaking without polluting core logic |
-| **Chain of Responsibility** | GoF Behavioral | `RequestIdFilter`, `SecurityFilterChain`, `HandlerExceptionResolver`, `ApiExceptionHandler`, `DelegatingOAuth2TokenValidator` | Composes cross-cutting request validation, auth, tracing, and error handling |
+| **Chain of Responsibility** | GoF Behavioral | `RequestIdFilter`, `SecurityFilterChain`, `HandlerExceptionResolver`, `ApiExceptionHandler`, `DelegatingOAuth2TokenValidator` (`JwtTimestampValidator` + `JwtRevocationValidator`) | Composes cross-cutting request validation, auth, revocation, tracing, and error handling |
 | **Facade** | GoF Structural | `NotificationSseBroker`, `AuthService` | Hides multi-component orchestration behind a simple API for controllers |
 | **Factory Method / Static Factory** | GoF Creational | DTO `of(...)` mappers, `LocalSseEmitterStore` `LongFunction<SseEmitter>` factory, `CircuitBreakerRegistry.circuitBreaker(...)` | Encapsulates construction and enables deterministic testing without reflection |
 | **Builder** | GoF Creational | `@Builder` entities (`User`, `AuditLog`, `OutboxEvent`, `RefreshToken`), `JwtClaimsSet.builder()`, `ResponseCookie.from(...)`, `SseEmitter.event()`, `CircuitBreakerConfig.custom()`, `Health.status(...)` | Readable, immutable-friendly construction for multi-field objects |
@@ -24,11 +24,12 @@ An interview-ready catalog of the **Clean Architecture**, **SOLID**, **Gang of F
 | **Epoch-Based Reconciliation + Resync** | Distributed Systems | `RedisSseConnectionRegistry`, `NotificationSseBroker.reconcileWithRegistry(...)`, `LocalSseEmitterStore.sendResyncAll(...)` | Detects silent Redis restarts/outages, restores global cap, and silently resyncs clients |
 | **Atomic Scripted State Machine (Lua)** | Concurrency | `REGISTER_LUA` in `RedisSseConnectionRegistry` | Executes prune, sequence `INCR`, ZSET add, and FIFO eviction atomically in 1 round-trip |
 | **Distributed Leader Lock** | Distributed Systems | `SweepingService.sweep()` (`pg_try_advisory_xact_lock(424242L)`) | Ensures only one replica runs nightly retention cleanup |
-| **Non-Fatal Degraded Health** | Observability | `SseRedisHealthIndicator`, `AvatarStorageHealthIndicator` (`DEGRADED` → HTTP `200`, `ROLE_ADMIN` details) | Keeps load balancers routing traffic while alerting admins and Prometheus |
+| **Non-Fatal Degraded Health** | Observability | `SseRedisHealthIndicator`, `AvatarStorageHealthIndicator`, `AuthRevocationHealthIndicator` (`DEGRADED` → HTTP `200`, `ROLE_ADMIN` details) | Keeps load balancers routing traffic while alerting admins and Prometheus |
 | **Non-Transactional External I/O + Compensating Cleanup** | Distributed Systems | `AvatarService` (`TransactionTemplate` + `deleteQuietly`) | Never holds a DB connection during S3 upload and deletes orphan objects if DB write fails |
 | **Server-Side Media Sanitization** | Security | `AvatarImageProcessor` (`ImageIO` decode + 256×256 JPEG re-encode) | Rejects spoofed files and strips EXIF/GPS metadata before storage |
 | **Management Plane Isolation** | Security / Cloud-Native | `application.properties` (`management.server.port=8090`), `SecurityConfig.prometheusOnManagementPort` | Keeps Prometheus scraping off the public app port/Nginx while requiring no short-lived user JWT |
 | **Provisioned Observability & Alert Inhibition** | Observability | `monitoring/prometheus/*`, `monitoring/alertmanager/alertmanager.yml`, `monitoring/grafana/*` | Zero-click reproducible dashboards + alert rules suppressing cascading warnings on app-down |
+| **Dual-Key Short-TTL JWT Revocation (`MGET`)** | Security / Reliability | `JwtService`, `JwtRevocationValidator`, `RedisAccessTokenRevocationStore` | Instant per-device (`jti`) & user-wide (`iat_ms`) logout/theft revocation in 1 Redis round-trip, failing open on outage |
 | **Refresh Token Rotation + Reuse Detection** | Security | `RefreshTokenService` | Detects stolen refresh tokens via atomic rotation and revokes the whole family |
 | **Optimistic Locking** | Concurrency | `Task.@Version`, `TaskConflictException`, `ObjectOptimisticLockingFailureException` | Prevents lost updates across concurrent writers (`409 Conflict`) |
 | **Cursor (Keyset) Pagination** | Performance / API | `CursorCodec` | Stable, O(log n) pagination immune to concurrent inserts/deletes |
@@ -93,7 +94,7 @@ flowchart TD
   - Instead of one monolithic broker interface, SSE ports are split into three focused contracts (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`).
   - `RedisSseMessageListener` depends only on the 3-method `SseLocalDelivery` port rather than the full `NotificationSseBroker`, preventing unnecessary coupling and circular dependencies.
 - **D — Dependency Inversion Principle (DIP)**
-  - Verified by automated boundary checks: **zero** `org.springframework.data.redis.*` imports outside `notifications/infrastructure/redis/`, **zero** `software.amazon.awssdk.*` imports outside `storage/infrastructure/s3/`, and **zero** `io.github.resilience4j.*` imports outside `config/ResilienceConfig.java`, `notifications/infrastructure/redis/`, and `storage/infrastructure/s3/`.
+  - Verified by automated boundary checks: **zero** `org.springframework.data.redis.*` imports outside `infrastructure/redis/` packages, **zero** `software.amazon.awssdk.*` imports outside `storage/infrastructure/s3/`, and **zero** `io.github.resilience4j.*` imports outside `config/ResilienceConfig.java` and `infrastructure/` packages.
 
 ---
 
@@ -213,3 +214,8 @@ flowchart TD
 ### 15. Provisioned Observability & Alert Inhibition
 - **Where:** `monitoring/prometheus/` (`prometheus.yml`, `prometheus.scale.yml`, `prometheus.local.yml`, `alerts.yml`), `monitoring/alertmanager/alertmanager.yml`, `monitoring/grafana/`.
 - **How it works:** Dashboards and datasources are stored as version-controlled code (Grafana provisioning), eliminating manual click-ops. Alertmanager groups alerts by `['alertname', 'job']` and uses **inhibition rules** so when `ManagableAppDown` (`critical`) fires, noisy downstream `warning` alerts for the same job are automatically suppressed.
+
+### 16. Dual-Key Short-TTL JWT Revocation (`MGET`) & Fail-Open Circuit Breaker
+- **Where:** `JwtService`, `JwtRevocationValidator` (`src/main/java/com/example/demo/auth/revocation/`), `RedisAccessTokenRevocationStore` & `AuthRevocationHealthIndicator` (`src/main/java/com/example/demo/auth/infrastructure/redis/`), `AuthService`, `RefreshTokenService`.
+- **How it works:** Access JWTs carry both a unique `jti` (for single-device logout) and millisecond `iat_ms` (for same-second `logout-all` + re-login). Every authenticated request checks both keys in **one Redis `MGET` round-trip**, with TTLs bounded to the remaining token lifetime (+ 60s skew buffer). On Redis failure or open `auth-revocation` circuit breaker, validation **fails open** to signature/expiry checks, increments `auth.revocation.fail_open`, and reports `DEGRADED` HTTP `200` health.
+- **Interview pitch:** *"Combining `jti` + millisecond `revoked-before` in a single `MGET` gives instant single-device logout, instant global logout/theft revocation, zero unbounded key growth, and availability-first fail-open resilience during Redis outages."*
