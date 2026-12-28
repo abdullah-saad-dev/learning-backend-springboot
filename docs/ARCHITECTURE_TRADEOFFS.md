@@ -13,7 +13,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | Area | Current Implementation | Drawback at Scale | Target Production Upgrade | Priority |
 |---|---|---|---|---|
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Kafka (with DLT) or Amazon SQS (Visibility Timeout + DLQ), deliver via AWS SES, and use idempotency keys | Medium |
-| **Observability (Dashboards & Alerting)** | Built-in Micrometer gauges/counters exposed on ADMIN-only `/actuator/metrics` and `/actuator/prometheus` | No external scraping, historical time-series, dashboards, or automated alerting yet | Run Prometheus + Grafana scraping `/actuator/prometheus` with alerting rules | Medium |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 
@@ -44,8 +43,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Distributed Rate Limiting**
   - *Problem:* `limit_req_zone` in `frontend/nginx.conf` is local to a single Nginx instance.
   - *Upgrade:* Move auth/API rate limits to Redis-backed sliding windows if running multiple edge proxies.
-- **External Dashboards & Alerting**
-  - *Note:* Built-in Micrometer gauges/counters and ADMIN-only `/actuator/metrics` and `/actuator/prometheus` endpoints are now implemented (see **Implemented** below). Remaining work requires external Prometheus scraping, Grafana dashboards, and alerting rules.
 
 ---
 
@@ -69,7 +66,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Project Search & Boot Hydration** | Paginated `GET /api/projects` with `pg_trgm` partial name search (`V20`) and batch task/member counts; `GET /api/tasks/summary`, view-scoped task loading, and debounced server-backed `Ctrl+K` palette search | — |
 | **Notifications Package Layout** | Organized `com.example.demo.notifications` into `dto/`, `entity/`, `enums/`, `events/`, `exceptions/`, `repository/`, and `service/` | — |
 | **Table Growth & Retention** | Targeted indexes (`V21`) on `notifications(archived_at) WHERE archived_at IS NOT NULL` and `audit_logs(created_at)`; nightly `SweepingService` deletes archived notifications >90d and `audit_logs` >180d under the existing advisory lock | Monthly `audit_logs` range partitioning only if table volume reaches tens of millions of rows |
-| **Built-in Application Metrics** | `micrometer-registry-prometheus`, ADMIN-only `/actuator/metrics` & `/actuator/prometheus`, in-memory gauges/counters for SSE emitters/replays/evictions, notifications, comments, outbox email delivery/retries/failures, and nightly sweep deletes | External Prometheus scraping, Grafana dashboards, and alerting rules |
+| **Built-in Application Metrics** | `micrometer-registry-prometheus`, dedicated internal management port `8090` (HTTP latency histograms enabled), `/actuator/metrics` restricted to `ROLE_ADMIN`, and `/actuator/prometheus` isolated to port `8090` | — |
+| **Observability Stack (Prometheus, Alertmanager & Grafana)** | Provisioned `monitoring/` stack (`prometheus.yml`, `prometheus.scale.yml`, `prometheus.local.yml`, 9 alerting rules in `alerts.yml`, `alertmanager.yml` with inhibition rules, and auto-provisioned Grafana **Managable — Production Overview** dashboard) wired into Docker Compose (`:9090`, `:9093`, `:3000`) | Add Slack/Discord/email webhook credentials in `alertmanager.yml` for production paging |
 
 ### Detailed Implementation Notes
 
@@ -87,7 +85,9 @@ Pending items appear at the top; completed improvements are listed at the bottom
     - The `sse-redis` circuit breaker short-circuits outages in 0ms to local replica delivery/cap enforcement instead of waiting on the 3s Redis socket timeout.
     - `RedisMessageListenerContainer` uses a 2s recovery interval (`setRecoveryInterval(2000L)`).
     - A Redis cluster epoch key (`managable:sse:epoch`) detects silent Redis restarts/flushes during the 25s heartbeat (`refreshLeases` returns `false`). On recovery from either an outage (`needsReconcile=true`) or a silent restart, each replica re-registers live local tabs (FIFO order), enforces global evictions, and broadcasts `event: resync` (`{"reason": "redis_recovered"}`) so open browser streams silently reload missed inbox notifications without disconnecting.
-    - Spring Boot's fatal Redis health check is disabled (`management.health.redis.enabled=false`) and replaced by `SseRedisHealthIndicator`, which reports custom status `DEGRADED` mapped to **HTTP `200`** (PostgreSQL `DOWN` still returns HTTP `503`). `management.endpoint.health.show-details=when_authorized` + `roles=ADMIN` keeps public `/actuator/health` minimal while giving admins full `components.sseRedis` diagnostics.
+    - Spring Boot's fatal Redis health check is disabled (`management.server.port=${MANAGEMENT_SERVER_PORT:8090}
+management.metrics.distribution.percentiles-histogram.http.server.requests=true
+management.health.redis.enabled=false`) and replaced by `SseRedisHealthIndicator`, which reports custom status `DEGRADED` mapped to **HTTP `200`** (PostgreSQL `DOWN` still returns HTTP `503`). `management.endpoint.health.show-details=when_authorized` + `roles=ADMIN` keeps public `/actuator/health` minimal while giving admins full `components.sseRedis` diagnostics.
   - Added optional `docker-compose.scale.yml` + `frontend/nginx.scale.conf` to run 2 backend replicas (`:8080`, `:8081`) behind Nginx (`:5173`).
 - **Avatar File Storage (AWS S3 SDK v2 + MinIO)** (`storage/port/AvatarStorage.java`, `storage/AvatarImageProcessor.java`, `storage/AvatarStorageMetrics.java`, `storage/infrastructure/s3/*`, `auth/service/AvatarService.java`, `AuthController.java`, `ProfileSheet.jsx`)
   - Replaced Base64 data URLs on `PUT /auth/me` with dedicated `POST /auth/me/avatar` (multipart) and `DELETE /auth/me/avatar` endpoints; `PUT /auth/me` updates only `username` and `bio` so clients cannot inject Base64 blobs or external tracking URLs or accidentally wipe stored avatars.
@@ -105,9 +105,13 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Table Growth & Retention** (`V21__add_retention_cleanup_indexes.sql`, `SweepingService.java`, `NotificationRepository.java`, `AuditLogRepository.java`)
   - Nightly 03:00 maintenance (under `pg_try_advisory_xact_lock(424242L)`) now purges archived `notifications` older than `app.retention.archived-notifications` (90d) and `audit_logs` older than `app.retention.audit-logs` (180d). Active (unarchived) read and unread inbox notifications are untouched.
   - Partial index `idx_notifications_archived_at` covers only archived rows so active inbox writes are unaffected, and `idx_audit_logs_created_at` keeps range deletes fast.
-- **Built-in Application Metrics** (`pom.xml`, `SecurityConfig.java`, `NotificationSseBroker.java`, `NotificationService.java`, `TaskCommentService.java`, `OutboxRelayService.java`, `SweepingService.java`)
-  - Added `micrometer-registry-prometheus` and exposed `/actuator/metrics` and `/actuator/prometheus` restricted to `ROLE_ADMIN` (while `/actuator/health/**` and `/actuator/info` remain public).
-  - Pre-registered pure in-memory metrics (zero DB queries during scrapes): `sse.emitters.active`, `sse.emitters.users.active`, `sse.emitters.evicted`, `sse.emitters.send.errors`, `sse.replays` (`outcome=replayed|resync`), `notifications.created` (`type=...`), `comments.created`, `notifications.email.sent`, `notifications.email.retries`, `notifications.email.failures`, `notifications.email.pool.rejected`, `outbox.events.recovered`, and `sweep.deleted` (`target=...`). Note: OpenMetrics/Prometheus strips the reserved `_created` suffix, exporting `notifications.created` and `comments.created` as `notifications_total` and `comments_total` on `/actuator/prometheus`.
+- **Built-in Application Metrics & Observability Stack** (`pom.xml`, `SecurityConfig.java`, `application.properties`, `monitoring/*`, `docker-compose.yml`, `docker-compose.scale.yml`, `docker-compose.monitoring-local.yml`)
+  - Isolated Actuator onto dedicated internal management port `8090` (`management.server.port=${MANAGEMENT_SERVER_PORT:8090}`) — never proxied through Nginx or published on the host in Compose. `SecurityConfig` permits unauthenticated `/actuator/prometheus` scraping strictly on the management port while keeping `/actuator/metrics/**` restricted to `ROLE_ADMIN` and `/actuator/health` component details restricted to `ROLE_ADMIN`.
+  - Enabled `management.metrics.distribution.percentiles-histogram.http.server.requests=true` so Prometheus/Grafana compute real p95/p99 HTTP request latency.
+  - Added `monitoring/prometheus/` (`prometheus.yml` for single-replica, `prometheus.scale.yml` for 2-replica, `prometheus.local.yml` for IntelliJ dev via `docker-compose.monitoring-local.yml`, and `alerts.yml` with 9 alert rules covering app down, Redis/MinIO degraded & circuit breakers open, outbox email failures/pool rejections, high HTTP 5xx rate, and HikariCP pressure).
+  - Added `monitoring/alertmanager/alertmanager.yml` (grouping by `alertname`/`job`, severity routing, and inhibition suppressing noisy warning alerts when `ManagableAppDown` fires).
+  - Added auto-provisioned Grafana datasource + **Managable — Production Overview** dashboard (`monitoring/grafana/`).
+  - Pre-registered pure in-memory metrics (zero DB queries during scrapes): `sse.emitters.active`, `sse.emitters.users.active`, `sse.emitters.evicted`, `sse.emitters.send.errors`, `sse.replays` (`outcome=replayed|resync`), `sse.redis.*`, `storage.avatars.*`, `resilience4j_circuitbreaker_*`, `notifications.created` (`type=...`), `comments.created`, `notifications.email.sent`, `notifications.email.retries`, `notifications.email.failures`, `notifications.email.pool.rejected`, `outbox.events.recovered`, and `sweep.deleted` (`target=...`). Note: OpenMetrics/Prometheus strips the reserved `_created` suffix, exporting `notifications.created` and `comments.created` as `notifications_total` and `comments_total` on `/actuator/prometheus`.
 
 ---
 
@@ -138,6 +142,8 @@ app.sse.redis.circuit-breaker.failure-rate-threshold=50
 app.sse.redis.circuit-breaker.wait-duration-in-open-state=15s
 app.sse.redis.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
 
+management.server.port=${MANAGEMENT_SERVER_PORT:8090}
+management.metrics.distribution.percentiles-histogram.http.server.requests=true
 management.health.redis.enabled=false
 management.endpoint.health.show-details=when_authorized
 management.endpoint.health.roles=ADMIN

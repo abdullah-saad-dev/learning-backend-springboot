@@ -27,6 +27,8 @@ An interview-ready catalog of the **Clean Architecture**, **SOLID**, **Gang of F
 | **Non-Fatal Degraded Health** | Observability | `SseRedisHealthIndicator`, `AvatarStorageHealthIndicator` (`DEGRADED` → HTTP `200`, `ROLE_ADMIN` details) | Keeps load balancers routing traffic while alerting admins and Prometheus |
 | **Non-Transactional External I/O + Compensating Cleanup** | Distributed Systems | `AvatarService` (`TransactionTemplate` + `deleteQuietly`) | Never holds a DB connection during S3 upload and deletes orphan objects if DB write fails |
 | **Server-Side Media Sanitization** | Security | `AvatarImageProcessor` (`ImageIO` decode + 256×256 JPEG re-encode) | Rejects spoofed files and strips EXIF/GPS metadata before storage |
+| **Management Plane Isolation** | Security / Cloud-Native | `application.properties` (`management.server.port=8090`), `SecurityConfig.prometheusOnManagementPort` | Keeps Prometheus scraping off the public app port/Nginx while requiring no short-lived user JWT |
+| **Provisioned Observability & Alert Inhibition** | Observability | `monitoring/prometheus/*`, `monitoring/alertmanager/alertmanager.yml`, `monitoring/grafana/*` | Zero-click reproducible dashboards + alert rules suppressing cascading warnings on app-down |
 | **Refresh Token Rotation + Reuse Detection** | Security | `RefreshTokenService` | Detects stolen refresh tokens via atomic rotation and revokes the whole family |
 | **Optimistic Locking** | Concurrency | `Task.@Version`, `TaskConflictException`, `ObjectOptimisticLockingFailureException` | Prevents lost updates across concurrent writers (`409 Conflict`) |
 | **Cursor (Keyset) Pagination** | Performance / API | `CursorCodec` | Stable, O(log n) pagination immune to concurrent inserts/deletes |
@@ -202,3 +204,12 @@ flowchart TD
 ### 13. Server-Side Media Sanitization & Immutable Content-Addressed URLs
 - **Where:** `AvatarImageProcessor` (`src/main/java/com/example/demo/storage/AvatarImageProcessor.java`), `S3AvatarStorage` (`src/main/java/com/example/demo/storage/infrastructure/s3/S3AvatarStorage.java`).
 - **How it works:** Rejects spoofed/corrupt files by decoding actual image bytes via `ImageIO`, enforces size/dimension bounds (2 MB, 10,000×10,000 max), center-crops onto a white 256×256 RGB canvas, and re-encodes as JPEG (stripping EXIF/GPS metadata). Each upload gets a unique UUID object key (`avatars/<userId>/<uuid>.jpg`) with `Cache-Control: public, max-age=31536000, immutable` — eliminating stale avatars while letting browsers cache for a full year.
+
+### 14. Management Plane Isolation (Dedicated Management Port)
+- **Where:** `src/main/resources/application.properties` (`management.server.port=8090`), `SecurityConfig.prometheusOnManagementPort` (`src/main/java/com/example/demo/auth/config/SecurityConfig.java`), `docker/Dockerfile`.
+- **How it works:** Serves all Actuator endpoints on an internal-only port (`8090`) that is never exposed on the host in Compose and never proxied by Nginx. `prometheusOnManagementPort` permits unauthenticated `/actuator/prometheus` scraping **fail-closed** only when `management.server.port != server.port` and `request.getLocalPort() == mgmtPort`, while keeping `/actuator/metrics/**` restricted to `ROLE_ADMIN` and `/actuator/health` component details restricted to `ROLE_ADMIN`.
+- **Interview pitch:** *"Separating the data plane (`8080`) from the management plane (`8090`) lets Prometheus scrape reliably without embedding long-lived admin JWTs while ensuring metrics never leak through the public API gateway."*
+
+### 15. Provisioned Observability & Alert Inhibition
+- **Where:** `monitoring/prometheus/` (`prometheus.yml`, `prometheus.scale.yml`, `prometheus.local.yml`, `alerts.yml`), `monitoring/alertmanager/alertmanager.yml`, `monitoring/grafana/`.
+- **How it works:** Dashboards and datasources are stored as version-controlled code (Grafana provisioning), eliminating manual click-ops. Alertmanager groups alerts by `['alertname', 'job']` and uses **inhibition rules** so when `ManagableAppDown` (`critical`) fires, noisy downstream `warning` alerts for the same job are automatically suppressed.
