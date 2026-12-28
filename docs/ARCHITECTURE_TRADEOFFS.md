@@ -14,7 +14,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 |---|---|---|---|---|
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Kafka (with DLT) or Amazon SQS (Visibility Timeout + DLQ), deliver via AWS SES, and use idempotency keys | Medium |
 | **Observability (Grafana Dashboards — Partial)** | Management port 8090, Prometheus + Alertmanager running locally, Grafana provisioning/dashboard JSON written and validated | Grafana image not yet pulled or visually verified end-to-end (paused to conserve bandwidth) | Pull `grafana/grafana` (or `grafana/grafana-oss`) and verify provisioned dashboard + live alert firing | Medium |
-| **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 
 ---
 
@@ -37,11 +36,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 
 #### 3. Security & Observability
 
-- **Distributed Rate Limiting**
-  - *Problem:* `limit_req_zone` in `frontend/nginx.conf` is local to a single Nginx instance.
-  - *Upgrade:* Move auth/API rate limits to Redis-backed sliding windows if running multiple edge proxies.
 - **Grafana Dashboard Pull & Verification (Partial)**
-  - *Note:* Dedicated management port `8090`, Prometheus (`:9090`), Alertmanager (`:9093`), all 9 alert rules, and Grafana provisioning/dashboard JSON are written and validated. Pulling the `grafana/grafana` image and visually verifying the live dashboard are paused to conserve network bandwidth.
+  - *Note:* Dedicated management port `8090`, Prometheus (`:9090`), Alertmanager (`:9093`), all 13 alert rules, and Grafana provisioning/dashboard JSON are written and validated. Pulling the `grafana/grafana` image and visually verifying the live dashboard are paused to conserve network bandwidth.
 
 ---
 
@@ -57,6 +53,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Multi-Instance SSE (Redis Pub/Sub)** | Clean Architecture ports (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`) with Redis Pub/Sub adapters (`notifications`, `comments`, `evictions`), `LocalSseEmitterStore`, `SseMetrics`, graceful local fallback on Redis errors, and optional 2-replica `docker-compose.scale.yml` | In-flight Pub/Sub pushes are best-effort; reconnect replay via `Last-Event-ID` covers missed persisted notifications |
 | **Avatar File Storage (AWS S3 SDK v2 + MinIO)** | Clean Architecture `AvatarStorage` port + `S3AvatarStorage` adapter (protected by `avatar-storage` Resilience4j circuit breaker), pure-JDK `AvatarImageProcessor` (256×256 JPEG sanitizer stripping EXIF), `POST/DELETE /auth/me/avatar`, immutable UUID keys (`/avatars/...` proxied via Vite/Nginx), non-fatal `DEGRADED` health indicator, and `cgr.dev/chainguard/minio` in Compose/Testcontainers | Swap env vars to point at real AWS S3 / Cloudflare R2 + CDN in production |
 | **Immediate JWT Revocation (Redis)** | Clean Architecture `AccessTokenRevocationStore` port + `RedisAccessTokenRevocationStore` adapter (1-round-trip `MGET` checking `jti` denylist + millisecond `revoked-before` user timestamp), fail-open `auth-revocation` Resilience4j circuit breaker, idempotent `POST /auth/logout`, `POST /auth/logout-all`, refresh-token theft revocation, and `DEGRADED` health reporting | Role-demotion hook when an admin role-management endpoint is added |
+| **Distributed Rate Limiting (Redis Lua Token Bucket)** | Clean Architecture `RateLimiter` port + `RedisRateLimiter` adapter (atomic Lua token bucket in 1 round-trip), spoof-resistant `ClientIpResolver`, `auth`/`api` tiers, `RateLimitFilter` emitting RFC 7807 `429` + `X-RateLimit-*`/`Retry-After` headers, fail-open `rate-limiter` Resilience4j circuit breaker, `DEGRADED` health reporting, and Nginx tuned as a coarse outer DDoS shield (~3× headroom) | Optional per-user quota tiering if authenticated burst fairness is needed |
 | **Transactional Outbox (Notification Emails)** | PostgreSQL `outbox_events` table + `FOR UPDATE SKIP LOCKED` relay (`OutboxRelayService`): retries with backoff (`SENT` 24h, `FAILED` 7d cleanup) | Live SSE pushes remain in-memory (see pending section above) |
 | **Async Executor Bounds** | Custom bounded `ThreadPoolTaskExecutor` (`AsyncConfig`: core 2, max 4, queue 100), graceful shutdown, MDC `requestId` propagation, SMTP socket timeouts, rejected outbox rows reset to `PENDING` | Tune pool sizes from real traffic metrics |
 | **Activity Log Indexing** | First-class nullable `audit_logs.project_id` column (`V18`) with backfill and partial index `(project_id, created_at DESC, id DESC) WHERE project_id IS NOT NULL` | Monthly partitioning as table grows (see pending section) |
@@ -98,6 +95,11 @@ Pending items appear at the top; completed improvements are listed at the bottom
   - Single-device `POST /auth/logout` denylists only that device's `jti` (`TTL = remaining expiry + 60s skew buffer`) so other devices stay signed in. `SecurityConfig` skips filter-level Bearer auth strictly on `/auth/logout` so repeating logout with an expired or already-revoked token remains idempotent (`204`).
   - `POST /auth/logout-all` and refresh-token reuse detection (`RefreshTokenService`) set a per-user millisecond `revoked-before` timestamp (`TTL = 15m + 60s skew buffer`) invalidating every existing access token immediately while letting subsequent logins succeed right away.
   - Validation checks both keys in **1 Redis `MGET` round-trip** inside `JwtRevocationValidator` (`DelegatingOAuth2TokenValidator`), protected by the `auth-revocation` Resilience4j circuit breaker with **fail-open** fallback (keeping signature/expiry/role validation active, incrementing `auth.revocation.fail_open`, and reporting `DEGRADED` HTTP `200` via `AuthRevocationHealthIndicator`).
+- **Distributed Rate Limiting (Redis Lua Token Bucket)** (`ratelimit/port/*`, `ratelimit/*`, `ratelimit/infrastructure/redis/*`, `SecurityConfig.java`, `frontend/nginx.conf`, `frontend/nginx.scale.conf`)
+  - Clean Architecture `RateLimiter` port isolates `RedisRateLimiter` (atomic Lua token bucket storing `{tokens, ts}` in a Redis Hash with `PEXPIRE` so idle IP keys expire automatically, 1 round-trip per request) and the `rate-limiter` Resilience4j circuit breaker from `RateLimitFilter` and core resolvers.
+  - Two client-IP tiers: `auth` (`/auth/login`, `/auth/signup`, `/auth/otp/*`: capacity `10`, refill `10/1m`) and `api` (`/api/**` + remaining `/auth/**`: capacity `60`, refill `10/1s`). `ClientIpResolver` validates IP literals (no DNS lookups), ignores forwarded headers from non-private remote addresses, and traverses `X-Forwarded-For` right-to-left to defeat client-spoofed leftmost entries.
+  - `RateLimitFilter` runs once inside `SecurityFilterChain` (before `BearerTokenAuthenticationFilter`, after `RequestIdFilter` and `CorsFilter`), bypasses `OPTIONS` preflight, docs, Actuator, and the dedicated management port `8090`, exposes `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` in CORS, and renders RFC 7807 `429 Too Many Requests` (`application/problem+json`).
+  - Fails open when Redis errors or `rate-limiter` is `OPEN`, incrementing `ratelimit.requests{outcome="fail_open"}` and reporting `DEGRADED` HTTP `200` via `RateLimitHealthIndicator` (`ROLE_ADMIN` details). Nginx `limit_req_zone` remains as a coarse outer DDoS shield (`auth_limit: 30r/m burst=20`, `api_limit: 30r/s burst=60`).
 - **SSE Connection Caps** (`LocalSseEmitterStore.java`, `RedisSseConnectionRegistry.java`, `frontend/nginx.conf`)
   - Enforces `app.sse.max-connections-per-user=3` globally across replicas via Redis (evicting the oldest stream with `event: replaced` before completing it so the old tab stops reconnecting). Nginx additionally caps active streams at 20 per IP.
 - **Transactional Outbox Pattern (Notification Emails)** (`NotificationEventListener.java`, `OutboxRelayService.java`, `V17__create_outbox_events_table.sql`, `SweepingService.java`)
@@ -111,7 +113,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Built-in Application Metrics & Observability Stack** (`pom.xml`, `SecurityConfig.java`, `application.properties`, `monitoring/*`, `docker-compose.yml`, `docker-compose.scale.yml`, `docker-compose.monitoring-local.yml`)
   - Isolated Actuator onto dedicated internal management port `8090` (`management.server.port=${MANAGEMENT_SERVER_PORT:8090}`) — never proxied through Nginx or published on the host in Compose. `SecurityConfig` permits unauthenticated `/actuator/prometheus` scraping strictly on the management port while keeping `/actuator/metrics/**` restricted to `ROLE_ADMIN` and `/actuator/health` component details restricted to `ROLE_ADMIN`.
   - Enabled `management.metrics.distribution.percentiles-histogram.http.server.requests=true` so Prometheus/Grafana compute real p95/p99 HTTP request latency.
-  - Added `monitoring/prometheus/` (`prometheus.yml` for single-replica, `prometheus.scale.yml` for 2-replica, `prometheus.local.yml` for IntelliJ dev via `docker-compose.monitoring-local.yml`, and `alerts.yml` with 9 alert rules covering app down, Redis/MinIO degraded & circuit breakers open, outbox email failures/pool rejections, high HTTP 5xx rate, and HikariCP pressure).
+  - Added `monitoring/prometheus/` (`prometheus.yml` for single-replica, `prometheus.scale.yml` for 2-replica, `prometheus.local.yml` for IntelliJ dev via `docker-compose.monitoring-local.yml`, and `alerts.yml` with 13 alert rules covering app down, Redis/MinIO/auth-revocation/rate-limiter degraded & circuit breakers open, outbox email failures/pool rejections, high HTTP 5xx rate, and HikariCP pressure).
   - Added `monitoring/alertmanager/alertmanager.yml` (grouping by `alertname`/`job`, severity routing, and inhibition suppressing noisy warning alerts when `ManagableAppDown` fires).
   - Added auto-provisioned Grafana datasource + **Managable — Production Overview** dashboard (`monitoring/grafana/`).
   - Pre-registered pure in-memory metrics (zero DB queries during scrapes): `sse.emitters.active`, `sse.emitters.users.active`, `sse.emitters.evicted`, `sse.emitters.send.errors`, `sse.replays` (`outcome=replayed|resync`), `sse.redis.*`, `storage.avatars.*`, `resilience4j_circuitbreaker_*`, `notifications.created` (`type=...`), `comments.created`, `notifications.email.sent`, `notifications.email.retries`, `notifications.email.failures`, `notifications.email.pool.rejected`, `outbox.events.recovered`, and `sweep.deleted` (`target=...`). Note: OpenMetrics/Prometheus strips the reserved `_created` suffix, exporting `notifications.created` and `comments.created` as `notifications_total` and `comments_total` on `/actuator/prometheus`.
@@ -176,6 +178,21 @@ app.auth.revocation.circuit-breaker.sliding-window-size=6
 app.auth.revocation.circuit-breaker.failure-rate-threshold=50
 app.auth.revocation.circuit-breaker.wait-duration-in-open-state=15s
 app.auth.revocation.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
+
+app.ratelimit.enabled=${APP_RATELIMIT_ENABLED:true}
+app.ratelimit.trust-private-proxies=${APP_RATELIMIT_TRUST_PRIVATE_PROXIES:true}
+app.ratelimit.auth.capacity=${APP_RATELIMIT_AUTH_CAPACITY:10}
+app.ratelimit.auth.refill-tokens=${APP_RATELIMIT_AUTH_REFILL_TOKENS:10}
+app.ratelimit.auth.refill-period=${APP_RATELIMIT_AUTH_REFILL_PERIOD:1m}
+app.ratelimit.api.capacity=${APP_RATELIMIT_API_CAPACITY:60}
+app.ratelimit.api.refill-tokens=${APP_RATELIMIT_API_REFILL_TOKENS:10}
+app.ratelimit.api.refill-period=${APP_RATELIMIT_API_REFILL_PERIOD:1s}
+app.ratelimit.redis.key-prefix=managable:ratelimit
+app.ratelimit.redis.circuit-breaker.minimum-number-of-calls=3
+app.ratelimit.redis.circuit-breaker.sliding-window-size=6
+app.ratelimit.redis.circuit-breaker.failure-rate-threshold=50
+app.ratelimit.redis.circuit-breaker.wait-duration-in-open-state=15s
+app.ratelimit.redis.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
 
 spring.data.redis.host=${SPRING_DATA_REDIS_HOST:localhost}
 spring.data.redis.port=${SPRING_DATA_REDIS_PORT:6379}
