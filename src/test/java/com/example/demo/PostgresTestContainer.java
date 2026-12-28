@@ -10,6 +10,7 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -47,6 +48,27 @@ public class PostgresTestContainer {
         return registry -> {
             registry.add("spring.data.redis.host", redis::getHost);
             registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+        };
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    GenericContainer<?> minio() {
+        return new GenericContainer<>(DockerImageName.parse("minio/minio:latest"))
+                .withEnv("MINIO_ROOT_USER", "minioadmin")
+                .withEnv("MINIO_ROOT_PASSWORD", "minioadmin")
+                .withCommand("server /data")
+                .withExposedPorts(9000)
+                .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).forStatusCode(200));
+    }
+
+    @Bean
+    DynamicPropertyRegistrar minioProperties(GenericContainer<?> minio) {
+        return registry -> {
+            registry.add("app.storage.s3.endpoint",
+                    () -> "http://" + minio.getHost() + ":" + minio.getMappedPort(9000));
+            registry.add("app.storage.s3.access-key", () -> "minioadmin");
+            registry.add("app.storage.s3.secret-key", () -> "minioadmin");
+            registry.add("app.storage.s3.bucket", () -> "managable-avatars-test");
         };
     }
 

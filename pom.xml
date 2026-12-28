@@ -31,6 +31,7 @@
         <springdoc.version>3.0.0</springdoc.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <resilience4j.version>2.4.0</resilience4j.version>
+        <aws-sdk.version>2.61.7</aws-sdk.version>
     </properties>
     <dependencies>
         <dependency>
@@ -154,6 +155,10 @@
             <version>${resilience4j.version}</version>
         </dependency>
         <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.github.f4b6a3</groupId>
             <artifactId>uuid-creator</artifactId>
             <version>6.0.0</version> <!-- Use the latest version available -->
@@ -170,6 +175,13 @@
                 <groupId>org.testcontainers</groupId>
                 <artifactId>testcontainers-bom</artifactId>
                 <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${aws-sdk.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
