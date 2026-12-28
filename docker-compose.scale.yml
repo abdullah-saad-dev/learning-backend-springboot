@@ -42,3 +42,9 @@ services:
       - app
       - app-2
       - minio
+
+  prometheus:
+    volumes:
+      - ./monitoring/prometheus/prometheus.scale.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
