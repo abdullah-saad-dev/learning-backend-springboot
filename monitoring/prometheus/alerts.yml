@@ -1,0 +1,85 @@
+groups:
+  - name: managable-alerts
+    rules:
+      - alert: ManagableAppDown
+        expr: up{job="managable-app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Managable backend instance is unreachable"
+          description: "Prometheus cannot scrape {{ $labels.instance }} on /actuator/prometheus for over 1 minute."
+
+      - alert: SseRedisDegraded
+        expr: sse_redis_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "SSE Redis fan-out is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} is operating in local-fallback SSE mode."
+
+      - alert: SseRedisCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="sse-redis",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "sse-redis circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker sse-redis on {{ $labels.instance }} is open and short-circuiting to local fallback."
+
+      - alert: AvatarStorageDegraded
+        expr: storage_avatars_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Avatar object storage is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} cannot reach S3/MinIO avatar storage."
+
+      - alert: AvatarStorageCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="avatar-storage",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "avatar-storage circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker avatar-storage on {{ $labels.instance }} is open; avatar uploads return 503."
+
+      - alert: OutboxEmailFailuresDetected
+        expr: increase(notifications_email_failures_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Permanent outbox email failures detected"
+          description: "{{ $value }} notification email(s) permanently failed on {{ $labels.instance }} in the last 5 minutes."
+
+      - alert: OutboxWorkerPoolRejections
+        expr: increase(notifications_email_pool_rejected_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox email worker pool is rejecting tasks"
+          description: "emailTaskExecutor rejected {{ $value }} job(s) on {{ $labels.instance }} in the last 5 minutes."
+
+      - alert: HighHttp5xxErrorRate
+        expr: |
+          sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP 5xx error rate (>5%)"
+          description: "Over 5% of HTTP requests returned 5xx errors during the last 2 minutes."
+
+      - alert: HikariPoolExhaustion
+        expr: hikaricp_connections_pending > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HikariCP database connection pool pressure"
+          description: "{{ $labels.instance }} has {{ $value }} thread(s) waiting for a PostgreSQL connection."
