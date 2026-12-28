@@ -132,12 +132,25 @@ public class AuthController {
     /**
      * Signs out this device. Works off the refresh cookie alone, with no access token
      * required: someone whose access token has already expired must still be able to log out.
+     * When a Bearer access token is also present, its {@code jti} is revoked immediately in Redis.
      */
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(
-            @CookieValue(name = REFRESH_COOKIE, required = false) String refreshToken) {
-        authService.logout(refreshToken);
+            @CookieValue(name = REFRESH_COOKIE, required = false) String refreshToken,
+            @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorizationHeader) {
+        authService.logout(refreshToken, extractBearerToken(authorizationHeader));
         return clearCookieResponse();
+    }
+
+    private static String extractBearerToken(String authorizationHeader) {
+        if (authorizationHeader == null || authorizationHeader.length() < 8) {
+            return null;
+        }
+        if (authorizationHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String token = authorizationHeader.substring(7).trim();
+            return token.isEmpty() ? null : token;
+        }
+        return null;
     }
 
     /** Signs out every device. Needs the access token, since it acts on the user, not a cookie. */

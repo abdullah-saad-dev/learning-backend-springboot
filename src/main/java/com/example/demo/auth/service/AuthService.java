@@ -9,6 +9,7 @@ import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -34,6 +35,7 @@ public class AuthService {
     private final Clock clock;
     private final AppSecurityContext securityContext;
     private final MailVerificationService mailVerificationService;
+    private final AccessTokenRevocationStore revocationStore;
 
     public AuthService(UserRepository userRepository,
                        JwtService jwtService,
@@ -41,7 +43,8 @@ public class AuthService {
                        RefreshTokenService refreshTokenService,
                        PasswordEncoder passwordEncoder, Clock clock,
                        AppSecurityContext securityContext,
-                       MailVerificationService mailVerificationService) {
+                       MailVerificationService mailVerificationService,
+                       AccessTokenRevocationStore revocationStore) {
         this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.authenticationManager = authenticationManager;
@@ -50,6 +53,7 @@ public class AuthService {
         this.clock = clock;
         this.securityContext = securityContext;
         this.mailVerificationService = mailVerificationService;
+        this.revocationStore = revocationStore;
     }
 
     /**
@@ -177,13 +181,28 @@ public class AuthService {
      * Revokes the refresh-token family associated with the current device's cookie.
      */
     public void logout(String rawRefreshToken) {
-        refreshTokenService.logout(rawRefreshToken);
+        logout(rawRefreshToken, null);
     }
 
     /**
-     * Revokes all active refresh-token families across every device for the current user.
+     * Revokes the refresh-token family associated with the current device's cookie and,
+     * when a valid access JWT is presented, immediately denylists its {@code jti}.
+     */
+    public void logout(String rawRefreshToken, String rawAccessToken) {
+        refreshTokenService.logout(rawRefreshToken);
+        if (rawAccessToken != null && !rawAccessToken.isBlank()) {
+            jwtService.decodeQuietly(rawAccessToken)
+                    .ifPresent(jwt -> revocationStore.revokeToken(jwt.getId(), jwt.getExpiresAt()));
+        }
+    }
+
+    /**
+     * Revokes all active refresh-token families and immediately invalidates all issued
+     * access JWTs across every device for the current user.
      */
     public void logoutAll() {
-        refreshTokenService.logoutAll(securityContext.getCurrentUserId());
+        UUID userId = securityContext.getCurrentUserId();
+        refreshTokenService.logoutAll(userId);
+        revocationStore.revokeAllForUser(userId);
     }
 }

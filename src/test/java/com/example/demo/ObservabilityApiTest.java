@@ -61,11 +61,15 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("avatarStorageCircuitBreaker")
     private CircuitBreaker avatarStorageCircuitBreaker;
+    @Autowired
+    @Qualifier("authRevocationCircuitBreaker")
+    private CircuitBreaker authRevocationCircuitBreaker;
 
     @BeforeEach
     void setUp() {
         sseRedisCircuitBreaker.reset();
         avatarStorageCircuitBreaker.reset();
+        authRevocationCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -87,6 +91,7 @@ class ObservabilityApiTest {
     void tearDown() {
         sseRedisCircuitBreaker.reset();
         avatarStorageCircuitBreaker.reset();
+        authRevocationCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -116,8 +121,12 @@ class ObservabilityApiTest {
         assertThat(adminUpDoc.<String>read("$.components.sseRedis.details.circuitState")).isEqualTo("CLOSED");
         assertThat(adminUpDoc.<String>read("$.components.avatarStorage.status")).isEqualTo("UP");
         assertThat(adminUpDoc.<String>read("$.components.avatarStorage.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.authRevocation.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.authRevocation.details.mode")).isEqualTo("redis");
+        assertThat(adminUpDoc.<String>read("$.components.authRevocation.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
 
         // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -167,6 +176,26 @@ class ObservabilityApiTest {
 
         avatarStorageCircuitBreaker.reset();
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
+
+        // Open auth revocation circuit: app stays HTTP 200 DEGRADED; only ADMIN sees authRevocation details
+        authRevocationCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(0.0);
+
+        HttpResponse<String> pubAuthDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubAuthDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubAuthDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubAuthDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminAuthDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminAuthDown.statusCode()).isEqualTo(200);
+        DocumentContext adminAuthDoc = JsonPath.parse(adminAuthDown.body());
+        assertThat(adminAuthDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminAuthDoc.<String>read("$.components.authRevocation.status")).isEqualTo("DEGRADED");
+        assertThat(adminAuthDoc.<String>read("$.components.authRevocation.details.mode")).isEqualTo("fail-open");
+        assertThat(adminAuthDoc.<String>read("$.components.authRevocation.details.circuitState")).isEqualTo("OPEN");
+
+        authRevocationCircuitBreaker.reset();
+        assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -237,6 +266,11 @@ class ObservabilityApiTest {
                 .contains("storage_avatars_rejected_total")
                 .contains("storage_avatars_errors_total")
                 .contains("storage_avatars_health")
+                .contains("auth_jwt_revocations_total")
+                .contains("auth_jwt_revoked_rejected_total")
+                .contains("auth_revocation_fail_open_total")
+                .contains("auth_revocation_errors_total")
+                .contains("auth_revocation_health")
                 .contains("resilience4j_circuitbreaker_state")
                 .contains("resilience4j_circuitbreaker_not_permitted_calls_total")
                 .contains("http_server_requests_seconds_bucket")

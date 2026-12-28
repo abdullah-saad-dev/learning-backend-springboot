@@ -1,5 +1,6 @@
 package com.example.demo.auth.config;
 
+import com.example.demo.auth.revocation.JwtRevocationValidator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -45,14 +46,14 @@ public class JwtConfig {
      * if the framework's own timekeeping is included in it.
      */
     @Bean
-    JwtDecoder jwtDecoder(Clock clock){
+    JwtDecoder jwtDecoder(Clock clock, JwtRevocationValidator revocationValidator){
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key())
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
 
         JwtTimestampValidator timestamps = new JwtTimestampValidator();
         timestamps.setClock(clock);
-        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(timestamps));
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(timestamps, revocationValidator));
         return decoder;
     }
     @Bean

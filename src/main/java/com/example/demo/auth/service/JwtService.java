@@ -4,15 +4,19 @@ import com.example.demo.auth.dto.JwtDetails;
 import com.example.demo.auth.enums.Role;
 import com.example.demo.auth.entity.User;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -31,7 +35,8 @@ public class JwtService {
     }
 
     /**
-     * Generates a signed HS256 access JWT encoding the user's UUID as {@code sub} and their system {@code role}.
+     * Generates a signed HS256 access JWT encoding the user's UUID as {@code sub},
+     * a unique {@code jti}, millisecond {@code iat_ms}, and their system {@code role}.
      */
     public String generateToken(User user) {
         Instant now = clock.instant();
@@ -39,12 +44,28 @@ public class JwtService {
         Role role = user.getRole();
 
         JwtClaimsSet claims = JwtClaimsSet.builder()
+                .id(UUID.randomUUID().toString())
                 .issuedAt(now)
-                .expiresAt(getExpirationTime())
+                .expiresAt(now.plus(ttlMinutes, ChronoUnit.MINUTES))
                 .subject(user.getId().toString())
                 .claim("role", role)
+                .claim("iat_ms", now.toEpochMilli())
                 .build();
         return this.jwtEncoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
+    }
+
+    /**
+     * Decodes a raw access JWT without throwing when it is expired, malformed, or already revoked.
+     */
+    public Optional<Jwt> decodeQuietly(String token) {
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(jwtDecoder.decode(token));
+        } catch (JwtException | IllegalArgumentException ex) {
+            return Optional.empty();
+        }
     }
 
     /**

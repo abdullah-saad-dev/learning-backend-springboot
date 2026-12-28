@@ -6,6 +6,7 @@ import com.example.demo.auth.entity.RefreshToken;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.enums.RefreshTokenStatus;
 import com.example.demo.auth.repository.RefreshTokenRepository;
+import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
 import com.github.f4b6a3.uuid.UuidCreator;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -29,6 +30,7 @@ import java.util.UUID;
 @Service
 public class RefreshTokenService {
     private final RefreshTokenRepository refreshTokenRepository;
+    private final AccessTokenRevocationStore revocationStore;
 
     private final Clock clock;
 
@@ -42,8 +44,10 @@ public class RefreshTokenService {
     private int refreshTokenRotationGraceSeconds;
 
     public RefreshTokenService(RefreshTokenRepository refreshTokenRepository,
+                               AccessTokenRevocationStore revocationStore,
                                Clock clock) {
         this.refreshTokenRepository = refreshTokenRepository;
+        this.revocationStore = revocationStore;
         this.clock = clock;
         this.secureRandom = new SecureRandom();
     }
@@ -192,6 +196,7 @@ public class RefreshTokenService {
             throw new InvalidRefreshTokenException("benign concurrent refresh");
         } else if (token.getStatus() == RefreshTokenStatus.ROTATED) {
             refreshTokenRepository.revokeFamily(token.getFamilyId());
+            revocationStore.revokeAllForUser(token.getUserId());
             log.atWarn()
                     .setMessage("reuse detected")
                     .addKeyValue("familyId", token.getFamilyId())
