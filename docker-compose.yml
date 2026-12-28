@@ -33,6 +33,18 @@ services:
       retries: 20
       start_period: 5s
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
   app:
     build:
       context: .
@@ -51,10 +63,14 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-task_api}
       APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
       LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
     depends_on:
       postgres:
         # Not just "started": the app validates the schema during startup, so it
         # has to wait for the seed scripts to finish, not merely for the port to open.
+        condition: service_healthy
+      redis:
         condition: service_healthy
     ports:
       - "8080:8080"

@@ -7,7 +7,10 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 /**
  * One Postgres container, shared by every test class that imports this.
@@ -31,6 +34,20 @@ public class PostgresTestContainer {
     @ServiceConnection
     PostgreSQLContainer<?> postgres() {
         return new PostgreSQLContainer<>("postgres:18-alpine");
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    GenericContainer<?> redis() {
+        return new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                .withExposedPorts(6379);
+    }
+
+    @Bean
+    DynamicPropertyRegistrar redisProperties(GenericContainer<?> redis) {
+        return registry -> {
+            registry.add("spring.data.redis.host", redis::getHost);
+            registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+        };
     }
 
     @Bean
