@@ -53,10 +53,10 @@ public class PostgresTestContainer {
 
     @Bean(initMethod = "start", destroyMethod = "stop")
     GenericContainer<?> minio() {
-        return new GenericContainer<>(DockerImageName.parse("minio/minio:latest"))
+        return new GenericContainer<>(DockerImageName.parse("cgr.dev/chainguard/minio:latest"))
                 .withEnv("MINIO_ROOT_USER", "minioadmin")
                 .withEnv("MINIO_ROOT_PASSWORD", "minioadmin")
-                .withCommand("server /data")
+                .withCommand("server", "/data")
                 .withExposedPorts(9000)
                 .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).forStatusCode(200));
     }
