@@ -14,7 +14,12 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': { target: 'http://localhost:8080', changeOrigin: false },
-      '/auth': { target: 'http://localhost:8080', changeOrigin: false }
+      '/auth': { target: 'http://localhost:8080', changeOrigin: false },
+      '/avatars': {
+        target: 'http://localhost:9000',
+        changeOrigin: true,
+        rewrite: (path) => '/managable-avatars' + path
+      }
     }
   }
 });

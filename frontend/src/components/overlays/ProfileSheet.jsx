@@ -1,13 +1,13 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import * as api from '../../api/index.js';
 import { initials } from '../../lib/roles.js';
 import { fmtDate } from '../../lib/dates.js';
 
 /**
  * Downscales and center-crops an uploaded image file onto a 256×256 canvas
- * and returns a compact JPEG data URL suitable for storing in users.avatar_url.
+ * and returns a compact JPEG Blob ready for multipart upload to POST /auth/me/avatar.
  */
-function resizeImageToDataUrl(file) {
+function resizeImageToJpegBlob(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read image file.'));
@@ -23,8 +23,14 @@ function resizeImageToDataUrl(file) {
         const minSide = Math.min(img.width, img.height);
         const sx = (img.width - minSide) / 2;
         const sy = (img.height - minSide) / 2;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, size, size);
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        resolve(canvas.toDataURL('image/jpeg', 0.86));
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error('Could not encode image.'))),
+          'image/jpeg',
+          0.86
+        );
       };
       img.src = reader.result;
     };
@@ -35,10 +41,21 @@ function resizeImageToDataUrl(file) {
 export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose, onSaved }) {
   const [username, setUsername] = useState(me.username || '');
   const [bio, setBio] = useState(me.bio || '');
-  const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl || '');
+  const [previewUrl, setPreviewUrl] = useState(me.avatarUrl || '');
+  const [pendingBlob, setPendingBlob] = useState(null);
+  const [avatarAction, setAvatarAction] = useState('keep'); // 'keep' | 'upload' | 'remove'
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const fileInputRef = useRef(null);
+  const objectUrlRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+    };
+  }, []);
 
   const ledCount = projects.filter((p) => p.role === 'LEADER' || p.role === 'MANAGER').length;
   const memberCount = projects.length - ledCount;
@@ -49,6 +66,13 @@ export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose
     ? taskSummary.doneMine
     : tasks.filter((t) => t.assigneeId === me.id && t.done).length;
 
+  function revokePreviousPreview() {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  }
+
   async function handleFileSelect(e) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -58,13 +82,25 @@ export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose
     }
     setError(null);
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      setAvatarUrl(dataUrl);
+      const blob = await resizeImageToJpegBlob(file);
+      revokePreviousPreview();
+      const nextPreview = URL.createObjectURL(blob);
+      objectUrlRef.current = nextPreview;
+      setPendingBlob(blob);
+      setPreviewUrl(nextPreview);
+      setAvatarAction('upload');
     } catch (err) {
       setError(err.message || 'Could not process image.');
     } finally {
       e.target.value = '';
     }
+  }
+
+  function handleRemovePhoto() {
+    revokePreviousPreview();
+    setPendingBlob(null);
+    setPreviewUrl('');
+    setAvatarAction(me.avatarUrl ? 'remove' : 'keep');
   }
 
   async function handleSubmit(e) {
@@ -76,11 +112,15 @@ export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose
     setError(null);
     setBusy(true);
     try {
-      const updated = await api.updateProfile({
+      let updated = await api.updateProfile({
         username: username.trim(),
-        bio: bio.trim() || null,
-        avatarUrl: avatarUrl || null
+        bio: bio.trim() || null
       });
+      if (avatarAction === 'upload' && pendingBlob) {
+        updated = await api.uploadAvatar(pendingBlob);
+      } else if (avatarAction === 'remove') {
+        updated = await api.deleteAvatar();
+      }
       onSaved(updated);
     } catch (err) {
       setError(err.detail || 'Could not save profile changes.');
@@ -103,8 +143,8 @@ export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose
 
             <div className="profile-hero">
               <div className="profile-avatar-lg">
-                {avatarUrl ? (
-                  <img src={avatarUrl} alt={username || me.username} />
+                {previewUrl ? (
+                  <img src={previewUrl} alt={username || me.username} />
                 ) : (
                   <span>{initials(username || me.username)}</span>
                 )}
@@ -129,14 +169,14 @@ export default function ProfileSheet({ me, projects, tasks, taskSummary, onClose
                     style={{ padding: '6px 11px', fontSize: '12px' }}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    {avatarUrl ? 'Change photo' : '+ Upload photo'}
+                    {previewUrl ? 'Change photo' : '+ Upload photo'}
                   </button>
-                  {avatarUrl && (
+                  {previewUrl && (
                     <button
                       type="button"
                       className="btn btn-danger"
                       style={{ padding: '6px 11px', fontSize: '12px' }}
-                      onClick={() => setAvatarUrl('')}
+                      onClick={handleRemovePhoto}
                     >
                       Remove photo
                     </button>

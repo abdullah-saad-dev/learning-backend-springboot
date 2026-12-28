@@ -67,13 +67,39 @@ export async function me() {
 
 /** REAL — PUT /auth/me → { id, username, email, role, avatarUrl, bio, createdAt } */
 export async function updateProfile(body) {
+  const payload = { username: body.username, bio: body.bio ?? null };
   if (!USE_LIVE_API) {
     await wait(200);
-    return { ...clone(FIXTURES.me), ...body };
+    return { ...clone(FIXTURES.me), ...payload };
   }
   return http('/auth/me', {
     method: 'PUT',
-    body: JSON.stringify(body)
+    body: JSON.stringify(payload)
+  });
+}
+
+/** REAL — POST /auth/me/avatar (multipart/form-data) → UserProfileResponse */
+export async function uploadAvatar(fileOrBlob) {
+  if (!USE_LIVE_API) {
+    await wait(200);
+    return clone(FIXTURES.me);
+  }
+  const formData = new FormData();
+  formData.append('file', fileOrBlob, 'avatar.jpg');
+  return http('/auth/me/avatar', {
+    method: 'POST',
+    body: formData
+  });
+}
+
+/** REAL — DELETE /auth/me/avatar → UserProfileResponse */
+export async function deleteAvatar() {
+  if (!USE_LIVE_API) {
+    await wait(150);
+    return { ...clone(FIXTURES.me), avatarUrl: null };
+  }
+  return http('/auth/me/avatar', {
+    method: 'DELETE'
   });
 }
 
