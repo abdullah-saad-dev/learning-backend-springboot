@@ -34,6 +34,7 @@ public class SseMetrics {
     private final Map<String, Counter> redisPublishErrorCounters;
     private final Counter redisReceiveErrorCounter;
     private final Counter redisRegistryErrorCounter;
+    private final Counter redisReconciliationCounter;
 
     public SseMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
@@ -70,6 +71,9 @@ public class SseMetrics {
         this.redisRegistryErrorCounter = Counter.builder("sse.redis.registry.errors")
                 .description("Failed SSE global connection registry operations in Redis")
                 .register(meterRegistry);
+        this.redisReconciliationCounter = Counter.builder("sse.redis.reconciliations")
+                .description("Completed SSE global connection reconciliations after Redis recovery or restart")
+                .register(meterRegistry);
     }
 
     public void registerEmitterGauges(Supplier<Number> activeEmitters, Supplier<Number> activeUsers) {
@@ -78,6 +82,12 @@ public class SseMetrics {
                 .register(meterRegistry);
         Gauge.builder("sse.emitters.users.active", activeUsers)
                 .description("Current number of distinct users with active SSE streams")
+                .register(meterRegistry);
+    }
+
+    public void registerRedisHealthGauge(Supplier<Number> healthSupplier) {
+        Gauge.builder("sse.redis.health", healthSupplier)
+                .description("Current SSE Redis health state (1=UP, 0=DEGRADED)")
                 .register(meterRegistry);
     }
 
@@ -115,6 +125,10 @@ public class SseMetrics {
 
     public void recordRedisRegistryError() {
         redisRegistryErrorCounter.increment();
+    }
+
+    public void recordRedisReconciliation() {
+        redisReconciliationCounter.increment();
     }
 
     private Map<String, Counter> buildChannelCounters(String name, String description) {

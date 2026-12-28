@@ -19,6 +19,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +30,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Pure unit tests verifying that {@link NotificationSseBroker} degrades gracefully
- * to local replica delivery and local connection-cap enforcement when Redis fails.
+ * to local replica delivery and local connection-cap enforcement when Redis fails,
+ * and reconciles live connections + sends {@code event: resync} upon recovery or
+ * silent registry reset.
  */
 class NotificationSseBrokerFallbackTest {
 
@@ -40,6 +43,7 @@ class NotificationSseBrokerFallbackTest {
     private SseMetrics metrics;
     private List<RecordingSseEmitter> createdEmitters;
     private LocalSseEmitterStore localStore;
+    private ToggleableConnectionRegistry registry;
     private NotificationSseBroker broker;
 
     @BeforeEach
@@ -52,10 +56,11 @@ class NotificationSseBrokerFallbackTest {
             createdEmitters.add(emitter);
             return emitter;
         });
+        registry = new ToggleableConnectionRegistry();
         broker = new NotificationSseBroker(
                 localStore,
                 new FailingEventPublisher(),
-                new FailingConnectionRegistry(),
+                registry,
                 metrics
         );
     }
@@ -122,6 +127,55 @@ class NotificationSseBrokerFallbackTest {
         assertThat(meterRegistry.get("sse.emitters.evicted").counter().count()).isEqualTo(1.0);
     }
 
+    @Test
+    void reconcilesLiveConnectionsAndSendsResyncAfterOutageRecovers() {
+        // Outage: tabs open locally during failure
+        broker.subscribe(BOB);
+        broker.subscribe(BOB);
+        assertThat(registry.registeredIds).isEmpty();
+
+        // Registry recovers
+        registry.fail = false;
+        registry.refreshResult = true;
+
+        broker.sendHeartbeats();
+
+        assertThat(registry.syncCalls).isEqualTo(1);
+        assertThat(registry.registeredIds).hasSize(2);
+        assertThat(meterRegistry.get("sse.redis.reconciliations").counter().count()).isEqualTo(1.0);
+        for (RecordingSseEmitter emitter : createdEmitters) {
+            assertThat(emitter.joined())
+                    .contains("resync")
+                    .contains("redis_recovered");
+        }
+    }
+
+    @Test
+    void reconcilesAndEvictsExcessConnectionsOnSilentRegistryReset() {
+        registry.fail = false;
+        broker.subscribe(BOB);
+        broker.subscribe(BOB);
+        String firstId = registry.registeredIds.getFirst();
+        registry.registeredIds.clear();
+
+        // Simulate silent Redis restart: refreshLeases returns false, re-registering 2nd tab evicts 1st
+        registry.refreshResult = false;
+        registry.evictOnSecondRegister = firstId;
+
+        broker.sendHeartbeats();
+
+        assertThat(registry.syncCalls).isEqualTo(1);
+        assertThat(broker.activeConnectionCount(BOB)).isEqualTo(1);
+        assertThat(createdEmitters.getFirst().completed).isTrue();
+        assertThat(createdEmitters.getFirst().joined())
+                .contains("replaced")
+                .contains("max_connections_exceeded");
+        assertThat(createdEmitters.get(1).joined())
+                .contains("resync")
+                .contains("redis_recovered");
+        assertThat(meterRegistry.get("sse.redis.reconciliations").counter().count()).isEqualTo(1.0);
+    }
+
     private static final class FailingEventPublisher implements SseEventPublisher {
         @Override
         public void publishNotification(NotificationPushEvent event) {
@@ -139,25 +193,55 @@ class NotificationSseBrokerFallbackTest {
         }
     }
 
-    private static final class FailingConnectionRegistry implements SseConnectionRegistry {
+    private static final class ToggleableConnectionRegistry implements SseConnectionRegistry {
+        boolean fail = true;
+        boolean refreshResult = true;
+        int syncCalls;
+        String evictOnSecondRegister;
+        final List<String> registeredIds = new ArrayList<>();
+
         @Override
         public List<String> register(UUID userId, String connectionId, int maxConnections) {
-            throw new IllegalStateException("Redis unavailable");
+            if (fail) {
+                throw new IllegalStateException("Redis unavailable");
+            }
+            registeredIds.add(connectionId);
+            if (evictOnSecondRegister != null && registeredIds.size() == 2) {
+                String victim = evictOnSecondRegister;
+                evictOnSecondRegister = null;
+                return List.of(victim);
+            }
+            return List.of();
         }
 
         @Override
-        public void refreshLeases(Map<UUID, List<String>> activeConnectionsByUser) {
-            throw new IllegalStateException("Redis unavailable");
+        public boolean refreshLeases(Map<UUID, List<String>> activeConnectionsByUser) {
+            if (fail) {
+                throw new IllegalStateException("Redis unavailable");
+            }
+            return refreshResult;
+        }
+
+        @Override
+        public void markSynchronized() {
+            if (fail) {
+                throw new IllegalStateException("Redis unavailable");
+            }
+            syncCalls++;
         }
 
         @Override
         public void unregister(UUID userId, String connectionId) {
-            throw new IllegalStateException("Redis unavailable");
+            if (fail) {
+                throw new IllegalStateException("Redis unavailable");
+            }
         }
 
         @Override
         public void unregisterAll(Map<UUID, List<String>> connectionsByUser) {
-            throw new IllegalStateException("Redis unavailable");
+            if (fail) {
+                throw new IllegalStateException("Redis unavailable");
+            }
         }
     }
 

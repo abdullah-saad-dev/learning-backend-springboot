@@ -231,6 +231,29 @@ public class LocalSseEmitterStore implements SseLocalDelivery {
         return liveSnapshot;
     }
 
+    /**
+     * Broadcasts {@code event: resync} to all open local emitters so clients silently
+     * reload missed inbox notifications without closing their SSE stream.
+     */
+    public void sendResyncAll(String reason, BiConsumer<UUID, String> onRemoved) {
+        String safeReason = reason != null ? reason : "resync_required";
+        for (Map.Entry<UUID, CopyOnWriteArrayList<EmitterEntry>> mapEntry : emittersByUser.entrySet()) {
+            UUID userId = mapEntry.getKey();
+            for (EmitterEntry entry : mapEntry.getValue()) {
+                try {
+                    entry.emitter().send(SseEmitter.event()
+                            .name("resync")
+                            .data(Map.of("reason", safeReason)));
+                } catch (IOException | IllegalStateException ex) {
+                    metrics.recordSendError();
+                    if (removeEntry(userId, entry)) {
+                        onRemoved.accept(userId, entry.connectionId());
+                    }
+                }
+            }
+        }
+    }
+
     public String removeByEmitter(UUID userId, SseEmitter emitter) {
         CopyOnWriteArrayList<EmitterEntry> list = emittersByUser.get(userId);
         if (list == null) {

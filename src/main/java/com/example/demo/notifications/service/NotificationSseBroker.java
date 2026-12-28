@@ -21,6 +21,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Thin application coordinator for Server-Sent Events.
@@ -43,6 +44,7 @@ public class NotificationSseBroker {
     private final SseEventPublisher eventPublisher;
     private final SseConnectionRegistry connectionRegistry;
     private final SseMetrics metrics;
+    private final AtomicBoolean needsReconcile = new AtomicBoolean(false);
 
     @Value("${app.sse.emitter-timeout-ms:1800000}")
     private long emitterTimeoutMs = 1_800_000L;
@@ -71,6 +73,7 @@ public class NotificationSseBroker {
                 evictLocallyOrBroadcast(userId, evictedId);
             }
         } catch (RuntimeException ex) {
+            needsReconcile.set(true);
             metrics.recordRedisRegistryError();
             log.atWarn()
                     .setMessage("SSE global connection registry unavailable; falling back to local cap enforcement")
@@ -103,6 +106,7 @@ public class NotificationSseBroker {
         try {
             eventPublisher.publishNotification(event);
         } catch (RuntimeException ex) {
+            needsReconcile.set(true);
             log.atWarn()
                     .setMessage("SSE event publish failed; falling back to local replica delivery")
                     .addKeyValue("recipientId", event.recipientId())
@@ -120,6 +124,7 @@ public class NotificationSseBroker {
         try {
             eventPublisher.publishTaskComment(event);
         } catch (RuntimeException ex) {
+            needsReconcile.set(true);
             log.atWarn()
                     .setMessage("SSE task comment publish failed; falling back to local replica delivery")
                     .addKeyValue("taskId", event.payload().taskId())
@@ -133,17 +138,49 @@ public class NotificationSseBroker {
     public void sendHeartbeats() {
         Map<UUID, List<String>> liveSnapshot = localStore.sendHeartbeatsAndSnapshot(this::unregisterSafely);
         if (liveSnapshot.isEmpty()) {
+            if (needsReconcile.get()) {
+                try {
+                    connectionRegistry.markSynchronized();
+                    needsReconcile.set(false);
+                } catch (RuntimeException ex) {
+                    metrics.recordRedisRegistryError();
+                }
+            }
             return;
         }
         try {
-            connectionRegistry.refreshLeases(liveSnapshot);
+            if (needsReconcile.get() || !connectionRegistry.refreshLeases(liveSnapshot)) {
+                reconcileWithRegistry(liveSnapshot);
+            }
         } catch (RuntimeException ex) {
+            needsReconcile.set(true);
             metrics.recordRedisRegistryError();
             log.atWarn()
-                    .setMessage("SSE lease refresh failed; connections will retry on next heartbeat")
+                    .setMessage("SSE lease refresh/reconciliation failed; will retry on next heartbeat")
                     .setCause(ex)
                     .log();
         }
+    }
+
+    private void reconcileWithRegistry(Map<UUID, List<String>> liveSnapshot) {
+        connectionRegistry.markSynchronized();
+        int cap = Math.max(maxConnectionsPerUser, 1);
+        for (Map.Entry<UUID, List<String>> entry : liveSnapshot.entrySet()) {
+            UUID userId = entry.getKey();
+            for (String connId : entry.getValue()) {
+                List<String> evictedIds = connectionRegistry.register(userId, connId, cap);
+                for (String evictedId : evictedIds) {
+                    evictLocallyOrBroadcast(userId, evictedId);
+                }
+            }
+        }
+        needsReconcile.set(false);
+        metrics.recordRedisReconciliation();
+        localStore.sendResyncAll("redis_recovered", this::unregisterSafely);
+        log.atInfo()
+                .setMessage("reconciled local SSE connections with global registry after recovery")
+                .addKeyValue("users", liveSnapshot.size())
+                .log();
     }
 
     public void remove(UUID userId, SseEmitter emitter) {

@@ -1,11 +1,13 @@
 package com.example.demo;
 
 import com.example.demo.notifications.service.NotificationSseBroker;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -44,6 +46,9 @@ class ObservabilityApiTest {
     private NotificationSseBroker sseBroker;
     @Autowired
     private MeterRegistry meterRegistry;
+    @Autowired
+    @Qualifier("sseRedisCircuitBreaker")
+    private CircuitBreaker sseRedisCircuitBreaker;
 
     @BeforeEach
     void setUp() {
@@ -66,7 +71,51 @@ class ObservabilityApiTest {
 
     @AfterEach
     void tearDown() {
+        sseRedisCircuitBreaker.reset();
         sseBroker.closeAll();
+    }
+
+    @Test
+    void healthReportsDegradedHttp200WithoutLeakingDetailsToNonAdmins() throws Exception {
+        // Healthy: public & ROLE_USER see UP without components; ADMIN sees full breakdown
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components.db.status").value("UP"))
+                .andExpect(jsonPath("$.components.sseRedis.status").value("UP"))
+                .andExpect(jsonPath("$.components.sseRedis.details.mode").value("redis"))
+                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("CLOSED"));
+        assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
+
+        // Open circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
+        sseRedisCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(0.0);
+
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components.sseRedis.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components.sseRedis.details.mode").value("local-fallback"))
+                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("OPEN"));
+
+        sseRedisCircuitBreaker.reset();
+        assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -118,6 +167,10 @@ class ObservabilityApiTest {
                 .contains("sse_redis_publish_errors_total")
                 .contains("sse_redis_receive_errors_total")
                 .contains("sse_redis_registry_errors_total")
+                .contains("sse_redis_reconciliations_total")
+                .contains("sse_redis_health")
+                .contains("resilience4j_circuitbreaker_state")
+                .contains("resilience4j_circuitbreaker_not_permitted_calls_total")
                 .contains("notifications_total")
                 .contains("comments_total")
                 .contains("notifications_email_sent_total")

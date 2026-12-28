@@ -9,6 +9,7 @@ import com.example.demo.notifications.infrastructure.redis.SseRedisProperties;
 import com.example.demo.notifications.service.NotificationSseBroker;
 import com.example.demo.notifications.sse.LocalSseEmitterStore;
 import com.example.demo.notifications.sse.SseMetrics;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -104,11 +105,12 @@ class RedisSseBrokerIntegrationTest {
             replicaBEmitters.add(emitter);
             return emitter;
         });
+        CircuitBreaker replicaBCircuitBreaker = CircuitBreaker.ofDefaults("sse-redis-replica-b");
         RedisSseEventPublisher replicaBPublisher = new RedisSseEventPublisher(
-                redisTemplate, objectMapper, redisProperties, replicaBMetrics
+                redisTemplate, objectMapper, redisProperties, replicaBMetrics, replicaBCircuitBreaker
         );
         RedisSseConnectionRegistry replicaBRegistry = new RedisSseConnectionRegistry(
-                redisTemplate, redisProperties
+                redisTemplate, redisProperties, replicaBCircuitBreaker
         );
         replicaB = new NotificationSseBroker(
                 replicaBStore, replicaBPublisher, replicaBRegistry, replicaBMetrics

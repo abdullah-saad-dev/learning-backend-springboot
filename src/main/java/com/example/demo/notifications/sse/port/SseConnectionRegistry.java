@@ -22,8 +22,17 @@ public interface SseConnectionRegistry {
     /**
      * Extends leases for all live connections owned by this replica without
      * resurrecting connections that were already evicted or removed.
+     *
+     * @return {@code true} if the registry epoch matches and leases were refreshed,
+     * or {@code false} if the registry was reset/restarted and callers must reconcile
      */
-    void refreshLeases(Map<UUID, List<String>> activeConnectionsByUser);
+    boolean refreshLeases(Map<UUID, List<String>> activeConnectionsByUser);
+
+    /**
+     * Ensures the registry epoch exists and caches it locally so subsequent
+     * heartbeats can detect silent restarts or flushes.
+     */
+    void markSynchronized();
 
     void unregister(UUID userId, String connectionId);
 

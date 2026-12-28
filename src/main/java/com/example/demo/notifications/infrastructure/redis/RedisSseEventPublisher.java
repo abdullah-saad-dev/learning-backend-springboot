@@ -5,14 +5,17 @@ import com.example.demo.notifications.events.SseEvictionMessage;
 import com.example.demo.notifications.events.TaskCommentPushEvent;
 import com.example.demo.notifications.sse.SseMetrics;
 import com.example.demo.notifications.sse.port.SseEventPublisher;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Redis Pub/Sub adapter implementing {@link SseEventPublisher}.
- * Serializes payloads with Jackson 3 and propagates transport errors after counting them
- * so the application coordinator can execute its local fallback policy.
+ * Redis Pub/Sub adapter implementing {@link SseEventPublisher}, protected by the
+ * shared Resilience4j {@code sse-redis} circuit breaker so outages short-circuit
+ * immediately instead of blocking on socket timeouts.
  */
 @Component
 public class RedisSseEventPublisher implements SseEventPublisher {
@@ -21,15 +24,18 @@ public class RedisSseEventPublisher implements SseEventPublisher {
     private final ObjectMapper objectMapper;
     private final SseRedisProperties properties;
     private final SseMetrics metrics;
+    private final CircuitBreaker circuitBreaker;
 
     public RedisSseEventPublisher(StringRedisTemplate redisTemplate,
                                   ObjectMapper objectMapper,
                                   SseRedisProperties properties,
-                                  SseMetrics metrics) {
+                                  SseMetrics metrics,
+                                  @Qualifier("sseRedisCircuitBreaker") CircuitBreaker circuitBreaker) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.metrics = metrics;
+        this.circuitBreaker = circuitBreaker;
     }
 
     @Override
@@ -48,10 +54,13 @@ public class RedisSseEventPublisher implements SseEventPublisher {
     }
 
     private void publish(String channel, String channelTag, Object payload) {
+        String json = objectMapper.writeValueAsString(payload);
         try {
-            String json = objectMapper.writeValueAsString(payload);
-            redisTemplate.convertAndSend(channel, json);
+            circuitBreaker.executeRunnable(() -> redisTemplate.convertAndSend(channel, json));
             metrics.recordRedisPublished(channelTag);
+        } catch (CallNotPermittedException ex) {
+            // Circuit is open — Resilience4j already records not_permitted_calls.
+            throw ex;
         } catch (RuntimeException ex) {
             metrics.recordRedisPublishError(channelTag);
             throw ex;
