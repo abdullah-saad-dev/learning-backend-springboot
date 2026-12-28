@@ -49,6 +49,9 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("sseRedisCircuitBreaker")
     private CircuitBreaker sseRedisCircuitBreaker;
+    @Autowired
+    @Qualifier("avatarStorageCircuitBreaker")
+    private CircuitBreaker avatarStorageCircuitBreaker;
 
     @BeforeEach
     void setUp() {
@@ -72,6 +75,7 @@ class ObservabilityApiTest {
     @AfterEach
     void tearDown() {
         sseRedisCircuitBreaker.reset();
+        avatarStorageCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -92,8 +96,11 @@ class ObservabilityApiTest {
                 .andExpect(jsonPath("$.components.db.status").value("UP"))
                 .andExpect(jsonPath("$.components.sseRedis.status").value("UP"))
                 .andExpect(jsonPath("$.components.sseRedis.details.mode").value("redis"))
-                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("CLOSED"));
+                .andExpect(jsonPath("$.components.sseRedis.details.circuitState").value("CLOSED"))
+                .andExpect(jsonPath("$.components.avatarStorage.status").value("UP"))
+                .andExpect(jsonPath("$.components.avatarStorage.details.circuitState").value("CLOSED"));
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
 
         // Open circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -116,6 +123,27 @@ class ObservabilityApiTest {
 
         sseRedisCircuitBreaker.reset();
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
+
+        // Open avatar storage circuit: app stays HTTP 200 DEGRADED; only ADMIN sees avatarStorage details
+        avatarStorageCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(0.0);
+
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(BOB, "ROLE_USER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+        mvc.perform(get("/actuator/health").with(asRole(ADMIN, "ROLE_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components.avatarStorage.status").value("DEGRADED"))
+                .andExpect(jsonPath("$.components.avatarStorage.details.circuitState").value("OPEN"));
+
+        avatarStorageCircuitBreaker.reset();
+        assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -169,6 +197,11 @@ class ObservabilityApiTest {
                 .contains("sse_redis_registry_errors_total")
                 .contains("sse_redis_reconciliations_total")
                 .contains("sse_redis_health")
+                .contains("storage_avatars_uploads_total")
+                .contains("storage_avatars_deletes_total")
+                .contains("storage_avatars_rejected_total")
+                .contains("storage_avatars_errors_total")
+                .contains("storage_avatars_health")
                 .contains("resilience4j_circuitbreaker_state")
                 .contains("resilience4j_circuitbreaker_not_permitted_calls_total")
                 .contains("notifications_total")

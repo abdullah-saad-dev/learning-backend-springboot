@@ -371,11 +371,10 @@ class AuthApiTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"username":"Active Updated","bio":"Product lead","avatarUrl":"data:image/jpeg;base64,/9j/4AAQ"}"""))
+                                {"username":"Active Updated","bio":"Product lead"}"""))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.username").value("Active Updated"))
-                .andExpect(jsonPath("$.bio").value("Product lead"))
-                .andExpect(jsonPath("$.avatarUrl").value("data:image/jpeg;base64,/9j/4AAQ"));
+                .andExpect(jsonPath("$.bio").value("Product lead"));
     }
 
     @Test

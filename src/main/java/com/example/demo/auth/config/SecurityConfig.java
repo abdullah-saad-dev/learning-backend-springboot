@@ -59,7 +59,7 @@ public class SecurityConfig {
                                 "/swagger-ui.html", "/docs", "/docs/**").permitAll()
                         .requestMatchers("/auth/login", "/auth/refresh", "/auth/signup",
                                 "/auth/logout", "/auth/otp/send", "/auth/otp/verify").permitAll()
-                        .requestMatchers("/auth/me", "/auth/logout-all").authenticated()
+                        .requestMatchers("/auth/me", "/auth/me/avatar", "/auth/logout-all").authenticated()
                         .requestMatchers("/api/tasks/**").authenticated()
                         .anyRequest().authenticated()
                 )

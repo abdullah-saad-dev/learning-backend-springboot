@@ -9,13 +9,18 @@ import com.example.demo.auth.dto.UpdateProfileRequest;
 import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.dto.VerifyOtpRequest;
 import com.example.demo.auth.service.AuthService;
+import com.example.demo.auth.service.AvatarService;
+import com.example.demo.storage.exceptions.InvalidAvatarException;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.time.Duration;
 
 @RequestMapping("/auth")
@@ -32,13 +37,15 @@ public class AuthController {
     private static final String LEGACY_REFRESH_COOKIE_PATH = "/auth/refresh";
 
     private final AuthService authService;
+    private final AvatarService avatarService;
     @Value("${app.refreshToken.ttl}")
     private Duration refreshTokenTtl;
     @Value("${app.refreshToken.cookie-secure:true}")
     private boolean secureCookie;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, AvatarService avatarService) {
         this.authService = authService;
+        this.avatarService = avatarService;
     }
 
     /**
@@ -96,11 +103,30 @@ public class AuthController {
     }
 
     /**
-     * Updates the display name, bio, and profile photo of the currently authenticated user.
+     * Updates the display name and bio of the currently authenticated user.
      */
     @PutMapping("/me")
     public UserProfileResponse updateMe(@RequestBody @Valid UpdateProfileRequest request) {
         return authService.updateMe(request);
+    }
+
+    /**
+     * Validates, sanitizes to a 256×256 JPEG, and uploads a new profile avatar for the current user.
+     */
+    @PostMapping(path = "/me/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public UserProfileResponse uploadAvatar(@RequestParam("file") MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw new InvalidAvatarException("Avatar image file is required");
+        }
+        return avatarService.uploadMyAvatar(file.getBytes());
+    }
+
+    /**
+     * Removes the current user's profile avatar URL and deletes any managed object from storage.
+     */
+    @DeleteMapping("/me/avatar")
+    public UserProfileResponse deleteAvatar() {
+        return avatarService.deleteMyAvatar();
     }
 
     /**

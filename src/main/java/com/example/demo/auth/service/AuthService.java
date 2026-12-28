@@ -156,7 +156,7 @@ public class AuthService {
     }
 
     /**
-     * Updates the authenticated user's display name, bio, and avatar URL.
+     * Updates the authenticated user's display name and bio while preserving their avatar URL.
      */
     @Transactional
     public UserProfileResponse updateMe(UpdateProfileRequest request) {
@@ -165,7 +165,6 @@ public class AuthService {
                 .orElseThrow(() -> new UsernameNotFoundException("the signed-in user no longer exists"));
         user.setUsername(request.username().trim());
         user.setBio(request.bio() != null && !request.bio().isBlank() ? request.bio().trim() : null);
-        user.setAvatarUrl(request.avatarUrl() != null && !request.avatarUrl().isBlank() ? request.avatarUrl().trim() : null);
         User saved = userRepository.saveAndFlush(user);
         log.atInfo()
                 .setMessage("user profile updated")
