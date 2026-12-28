@@ -13,6 +13,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | Area | Current Implementation | Drawback at Scale | Target Production Upgrade | Priority |
 |---|---|---|---|---|
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Kafka (with DLT) or Amazon SQS (Visibility Timeout + DLQ), deliver via AWS SES, and use idempotency keys | Medium |
+| **Observability (Grafana Dashboards — Partial)** | Management port 8090, Prometheus + Alertmanager running locally, Grafana provisioning/dashboard JSON written and validated | Grafana image not yet pulled or visually verified end-to-end (paused to conserve bandwidth) | Pull `grafana/grafana` (or `grafana/grafana-oss`) and verify provisioned dashboard + live alert firing | Medium |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
 
@@ -43,6 +44,8 @@ Pending items appear at the top; completed improvements are listed at the bottom
 - **Distributed Rate Limiting**
   - *Problem:* `limit_req_zone` in `frontend/nginx.conf` is local to a single Nginx instance.
   - *Upgrade:* Move auth/API rate limits to Redis-backed sliding windows if running multiple edge proxies.
+- **Grafana Dashboard Pull & Verification (Partial)**
+  - *Note:* Dedicated management port `8090`, Prometheus (`:9090`), Alertmanager (`:9093`), all 9 alert rules, and Grafana provisioning/dashboard JSON are written and validated. Pulling the `grafana/grafana` image and visually verifying the live dashboard are paused to conserve network bandwidth.
 
 ---
 
@@ -67,7 +70,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **Notifications Package Layout** | Organized `com.example.demo.notifications` into `dto/`, `entity/`, `enums/`, `events/`, `exceptions/`, `repository/`, and `service/` | — |
 | **Table Growth & Retention** | Targeted indexes (`V21`) on `notifications(archived_at) WHERE archived_at IS NOT NULL` and `audit_logs(created_at)`; nightly `SweepingService` deletes archived notifications >90d and `audit_logs` >180d under the existing advisory lock | Monthly `audit_logs` range partitioning only if table volume reaches tens of millions of rows |
 | **Built-in Application Metrics** | `micrometer-registry-prometheus`, dedicated internal management port `8090` (HTTP latency histograms enabled), `/actuator/metrics` restricted to `ROLE_ADMIN`, and `/actuator/prometheus` isolated to port `8090` | — |
-| **Observability Stack (Prometheus, Alertmanager & Grafana)** | Provisioned `monitoring/` stack (`prometheus.yml`, `prometheus.scale.yml`, `prometheus.local.yml`, 9 alerting rules in `alerts.yml`, `alertmanager.yml` with inhibition rules, and auto-provisioned Grafana **Managable — Production Overview** dashboard) wired into Docker Compose (`:9090`, `:9093`, `:3000`) | Add Slack/Discord/email webhook credentials in `alertmanager.yml` for production paging |
+| **Observability Stack (Prometheus, Alertmanager & Grafana)** | Provisioned `monitoring/` stack (`prometheus.yml`, `prometheus.scale.yml`, `prometheus.local.yml`, 9 alerting rules in `alerts.yml`, `alertmanager.yml` with inhibition rules, and auto-provisioned Grafana **Managable — Production Overview** dashboard) wired into Docker Compose (`:9090`, `:9093`, `:3000`) | Configs & Prometheus/Alertmanager done; Grafana pull/UI verification pending (see Pending section above). Add Slack/Discord/email webhook credentials in `alertmanager.yml` for production paging |
 
 ### Detailed Implementation Notes
 
