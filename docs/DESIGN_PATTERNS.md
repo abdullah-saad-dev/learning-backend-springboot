@@ -8,8 +8,8 @@ An interview-ready catalog of the **Clean Architecture**, **SOLID**, **Gang of F
 
 | Pattern | Category | Primary Classes | Problem Solved |
 |---|---|---|---|
-| **Ports & Adapters (Hexagonal)** | Architecture | `notifications/sse/port/*`, `notifications/infrastructure/redis/*` | Keeps SSE core decoupled from Redis so AWS adapters can swap in later |
-| **Adapter** | GoF Structural | `RedisSseEventPublisher`, `RedisSseConnectionRegistry`, `RedisSseMessageListener`, `AppUserDetails` / `AppUserDetailsService` | Translates external SDKs (Redis, Spring Security) to internal contracts |
+| **Ports & Adapters (Hexagonal)** | Architecture | `notifications/sse/port/*` ↔ `notifications/infrastructure/redis/*`; `storage/port/AvatarStorage` ↔ `storage/infrastructure/s3/*` | Keeps SSE and avatar storage decoupled from Redis/AWS SDKs so providers swap cleanly |
+| **Adapter** | GoF Structural | `RedisSseEventPublisher`, `RedisSseConnectionRegistry`, `RedisSseMessageListener`, `S3AvatarStorage`, `AppUserDetails` / `AppUserDetailsService` | Translates external SDKs (Redis, AWS S3 v2, Spring Security) to internal contracts |
 | **Observer / Event-Driven** | GoF Behavioral | `AuditEvent` → `AuditLogService`, `InAppNotificationEventListener`, `NotificationEventListener`; `NotificationPushEvent` / `TaskCommentPushEvent` → `NotificationSseBroker` | Decouples domain mutations from auditing, inbox writes, emails, and live SSE |
 | **Decorator** | GoF Structural | `AsyncConfig.mdcTaskDecorator()`, Resilience4j `CircuitBreaker` in `RedisSseEventPublisher` / `RedisSseConnectionRegistry` | Adds MDC correlation propagation and circuit breaking without polluting core logic |
 | **Chain of Responsibility** | GoF Behavioral | `RequestIdFilter`, `SecurityFilterChain`, `HandlerExceptionResolver`, `ApiExceptionHandler`, `DelegatingOAuth2TokenValidator` | Composes cross-cutting request validation, auth, tracing, and error handling |
@@ -24,7 +24,9 @@ An interview-ready catalog of the **Clean Architecture**, **SOLID**, **Gang of F
 | **Epoch-Based Reconciliation + Resync** | Distributed Systems | `RedisSseConnectionRegistry`, `NotificationSseBroker.reconcileWithRegistry(...)`, `LocalSseEmitterStore.sendResyncAll(...)` | Detects silent Redis restarts/outages, restores global cap, and silently resyncs clients |
 | **Atomic Scripted State Machine (Lua)** | Concurrency | `REGISTER_LUA` in `RedisSseConnectionRegistry` | Executes prune, sequence `INCR`, ZSET add, and FIFO eviction atomically in 1 round-trip |
 | **Distributed Leader Lock** | Distributed Systems | `SweepingService.sweep()` (`pg_try_advisory_xact_lock(424242L)`) | Ensures only one replica runs nightly retention cleanup |
-| **Non-Fatal Degraded Health** | Observability | `SseRedisHealthIndicator` (`DEGRADED` → HTTP `200`, `ROLE_ADMIN` details) | Keeps load balancers routing traffic while alerting admins and Prometheus |
+| **Non-Fatal Degraded Health** | Observability | `SseRedisHealthIndicator`, `AvatarStorageHealthIndicator` (`DEGRADED` → HTTP `200`, `ROLE_ADMIN` details) | Keeps load balancers routing traffic while alerting admins and Prometheus |
+| **Non-Transactional External I/O + Compensating Cleanup** | Distributed Systems | `AvatarService` (`TransactionTemplate` + `deleteQuietly`) | Never holds a DB connection during S3 upload and deletes orphan objects if DB write fails |
+| **Server-Side Media Sanitization** | Security | `AvatarImageProcessor` (`ImageIO` decode + 256×256 JPEG re-encode) | Rejects spoofed files and strips EXIF/GPS metadata before storage |
 | **Refresh Token Rotation + Reuse Detection** | Security | `RefreshTokenService` | Detects stolen refresh tokens via atomic rotation and revokes the whole family |
 | **Optimistic Locking** | Concurrency | `Task.@Version`, `TaskConflictException`, `ObjectOptimisticLockingFailureException` | Prevents lost updates across concurrent writers (`409 Conflict`) |
 | **Cursor (Keyset) Pagination** | Performance / API | `CursorCodec` | Stable, O(log n) pagination immune to concurrent inserts/deletes |
@@ -89,7 +91,7 @@ flowchart TD
   - Instead of one monolithic broker interface, SSE ports are split into three focused contracts (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`).
   - `RedisSseMessageListener` depends only on the 3-method `SseLocalDelivery` port rather than the full `NotificationSseBroker`, preventing unnecessary coupling and circular dependencies.
 - **D — Dependency Inversion Principle (DIP)**
-  - Verified by automated boundary checks: **zero** `org.springframework.data.redis.*` imports outside `notifications/infrastructure/redis/`, and **zero** `io.github.resilience4j.*` imports outside `config/ResilienceConfig.java` and `notifications/infrastructure/redis/`.
+  - Verified by automated boundary checks: **zero** `org.springframework.data.redis.*` imports outside `notifications/infrastructure/redis/`, **zero** `software.amazon.awssdk.*` imports outside `storage/infrastructure/s3/`, and **zero** `io.github.resilience4j.*` imports outside `config/ResilienceConfig.java`, `notifications/infrastructure/redis/`, and `storage/infrastructure/s3/`.
 
 ---
 
@@ -191,3 +193,12 @@ flowchart TD
 ### 11. Centralized RFC 7807 Error Handling
 - **Where:** `ApiExceptionHandler` (`@RestControllerAdvice`, `Ordered.LOWEST_PRECEDENCE`) + `SecurityConfig`.
 - **How it works:** Guarantees every API error (validation, auth, conflict, not-found, and unexpected 500s) returns standardized `application/problem+json` while still letting Spring's built-in `ProblemDetails` advice handle malformed JSON and `@Valid` failures first.
+
+### 12. Non-Transactional External I/O + Compensating Cleanup
+- **Where:** `AvatarService` (`src/main/java/com/example/demo/auth/service/AvatarService.java`), `AvatarStorage` (`src/main/java/com/example/demo/storage/port/AvatarStorage.java`).
+- **How it works:** Performs S3 upload (`avatarStorage.store(...)`) **outside** any database transaction so HikariCP connections are never held waiting on object-storage network calls. It then swaps `users.avatar_url` inside a short `TransactionTemplate`. If the DB update throws, a compensating `deleteQuietly(stored.objectKey())` cleans up the newly uploaded object; if the DB update succeeds, the user's previous managed object is deleted best-effort.
+- **Interview pitch:** *"Unlike `@Transactional` wrapping an S3 call (which exhausts the DB pool during slow uploads and can't roll back S3), explicit upload-then-swap with compensating delete keeps transactions tiny and prevents orphan files."*
+
+### 13. Server-Side Media Sanitization & Immutable Content-Addressed URLs
+- **Where:** `AvatarImageProcessor` (`src/main/java/com/example/demo/storage/AvatarImageProcessor.java`), `S3AvatarStorage` (`src/main/java/com/example/demo/storage/infrastructure/s3/S3AvatarStorage.java`).
+- **How it works:** Rejects spoofed/corrupt files by decoding actual image bytes via `ImageIO`, enforces size/dimension bounds (2 MB, 10,000×10,000 max), center-crops onto a white 256×256 RGB canvas, and re-encodes as JPEG (stripping EXIF/GPS metadata). Each upload gets a unique UUID object key (`avatars/<userId>/<uuid>.jpg`) with `Cache-Control: public, max-age=31536000, immutable` — eliminating stale avatars while letting browsers cache for a full year.

@@ -13,7 +13,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | Area | Current Implementation | Drawback at Scale | Target Production Upgrade | Priority |
 |---|---|---|---|---|
 | **Outbox Polling & Cloud-Native Delivery** | `OutboxRelayService` polls PostgreSQL every 5s (`FOR UPDATE SKIP LOCKED` + 5m lease) and sends via raw SMTP (`JavaMailSender`) | Periodic DB polling adds read/lock load & up to 5s latency across many replicas; raw SMTP lacks bounce/reputation management; crash between SMTP accept and DB `SENT` update can cause at-least-once duplicate sends | Stream `outbox_events` via PostgreSQL WAL / CDC (e.g., Debezium) into Kafka (with DLT) or Amazon SQS (Visibility Timeout + DLQ), deliver via AWS SES, and use idempotency keys | Medium |
-| **Avatar Storage** | Base64 data URLs in `users.avatar_url` | Bloats DB rows, backups, and comment/member JSON payloads | Object storage (S3/MinIO) + short CDN URLs | Medium |
 | **Observability (Dashboards & Alerting)** | Built-in Micrometer gauges/counters exposed on ADMIN-only `/actuator/metrics` and `/actuator/prometheus` | No external scraping, historical time-series, dashboards, or automated alerting yet | Run Prometheus + Grafana scraping `/actuator/prometheus` with alerting rules | Medium |
 | **JWT Revocation Window** | Stateless 15-min access JWT | Logged-out/demoted users retain access until token expires | Short-TTL denylist in Redis for critical revocations | Low |
 | **Distributed Rate Limiting** | Per-node Nginx `limit_req_zone` | Limits multiply across horizontally scaled proxy instances | Distributed Redis-backed rate limiting (e.g. Bucket4j/Gateway) | Low |
@@ -34,9 +33,6 @@ Pending items appear at the top; completed improvements are listed at the bottom
 
 #### 2. Storage & Data Retention
 
-- **Base64 Avatars in PostgreSQL** (`users.avatar_url`)
-  - *Problem:* Storing data-URI images inside `users` inflates every comment, member list, and notification join payload.
-  - *Upgrade:* Upload resized avatars to S3/MinIO/R2 and store only the CDN URL in `users.avatar_url`.
 - **Audit Log Partitioning at Extreme Scale** (`audit_logs`)
   - *Note:* Nightly retention deletes are now implemented (see **Implemented** below). Consider monthly range partitioning on `audit_logs` only if row volume grows into tens of millions.
 
@@ -63,6 +59,7 @@ Pending items appear at the top; completed improvements are listed at the bottom
 | **SSE Reconnect Replay** | `Last-Event-ID` replay in `NotificationController` / `NotificationService`: replays up to 50 missed notifications; emits `resync` on overflow/invalid/unknown ID; open task comments refresh on reconnect | Comment-level change log only if offline comment diffs without refetch are needed |
 | **SSE Connection Caps** | Global per-user cap (3) via atomic Redis Lua registry + cross-replica `event: replaced` eviction (local cap fallback if Redis is unreachable) + per-IP cap (20) in Nginx | Distributed edge limits when running multiple Nginx nodes |
 | **Multi-Instance SSE (Redis Pub/Sub)** | Clean Architecture ports (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`) with Redis Pub/Sub adapters (`notifications`, `comments`, `evictions`), `LocalSseEmitterStore`, `SseMetrics`, graceful local fallback on Redis errors, and optional 2-replica `docker-compose.scale.yml` | In-flight Pub/Sub pushes are best-effort; reconnect replay via `Last-Event-ID` covers missed persisted notifications |
+| **Avatar File Storage (AWS S3 SDK v2 + MinIO)** | Clean Architecture `AvatarStorage` port + `S3AvatarStorage` adapter (protected by `avatar-storage` Resilience4j circuit breaker), pure-JDK `AvatarImageProcessor` (256×256 JPEG sanitizer stripping EXIF), `POST/DELETE /auth/me/avatar`, immutable UUID keys (`/avatars/...` proxied via Vite/Nginx), non-fatal `DEGRADED` health indicator, and `cgr.dev/chainguard/minio` in Compose/Testcontainers | Swap env vars to point at real AWS S3 / Cloudflare R2 + CDN in production |
 | **Transactional Outbox (Notification Emails)** | PostgreSQL `outbox_events` table + `FOR UPDATE SKIP LOCKED` relay (`OutboxRelayService`): retries with backoff (`SENT` 24h, `FAILED` 7d cleanup) | Live SSE pushes remain in-memory (see pending section above) |
 | **Async Executor Bounds** | Custom bounded `ThreadPoolTaskExecutor` (`AsyncConfig`: core 2, max 4, queue 100), graceful shutdown, MDC `requestId` propagation, SMTP socket timeouts, rejected outbox rows reset to `PENDING` | Tune pool sizes from real traffic metrics |
 | **Activity Log Indexing** | First-class nullable `audit_logs.project_id` column (`V18`) with backfill and partial index `(project_id, created_at DESC, id DESC) WHERE project_id IS NOT NULL` | Monthly partitioning as table grows (see pending section) |
@@ -92,6 +89,12 @@ Pending items appear at the top; completed improvements are listed at the bottom
     - A Redis cluster epoch key (`managable:sse:epoch`) detects silent Redis restarts/flushes during the 25s heartbeat (`refreshLeases` returns `false`). On recovery from either an outage (`needsReconcile=true`) or a silent restart, each replica re-registers live local tabs (FIFO order), enforces global evictions, and broadcasts `event: resync` (`{"reason": "redis_recovered"}`) so open browser streams silently reload missed inbox notifications without disconnecting.
     - Spring Boot's fatal Redis health check is disabled (`management.health.redis.enabled=false`) and replaced by `SseRedisHealthIndicator`, which reports custom status `DEGRADED` mapped to **HTTP `200`** (PostgreSQL `DOWN` still returns HTTP `503`). `management.endpoint.health.show-details=when_authorized` + `roles=ADMIN` keeps public `/actuator/health` minimal while giving admins full `components.sseRedis` diagnostics.
   - Added optional `docker-compose.scale.yml` + `frontend/nginx.scale.conf` to run 2 backend replicas (`:8080`, `:8081`) behind Nginx (`:5173`).
+- **Avatar File Storage (AWS S3 SDK v2 + MinIO)** (`storage/port/AvatarStorage.java`, `storage/AvatarImageProcessor.java`, `storage/AvatarStorageMetrics.java`, `storage/infrastructure/s3/*`, `auth/service/AvatarService.java`, `AuthController.java`, `ProfileSheet.jsx`)
+  - Replaced Base64 data URLs on `PUT /auth/me` with dedicated `POST /auth/me/avatar` (multipart) and `DELETE /auth/me/avatar` endpoints; `PUT /auth/me` updates only `username` and `bio` so clients cannot inject Base64 blobs or external tracking URLs or accidentally wipe stored avatars.
+  - `AvatarImageProcessor` validates real image bytes (max 2 MB, max 10,000×10,000 source pixels), center-crops onto a white 256×256 RGB canvas (handling transparent PNGs cleanly), and re-encodes as JPEG (quality `0.88`) to strip all EXIF/GPS metadata.
+  - `AvatarService` uploads to object storage **outside any DB transaction** (never holds a HikariCP connection during S3 I/O), updates `users.avatar_url` in a short `TransactionTemplate`, performs compensating deletion if the DB update fails, and deletes the previous managed object best-effort after commit.
+  - `S3AvatarStorage` uses the real AWS S3 Java SDK v2 pointed at `cgr.dev/chainguard/minio:latest` locally (with lazy non-fatal bucket creation and public-read policy scoped strictly to `avatars/*`). Every upload gets a fresh UUID key (`avatars/<userId>/<uuid>.jpg`) with `Cache-Control: public, max-age=31536000, immutable` — zero stale avatars and 1-year browser caching, proxied same-origin at `/avatars/...` by Vite and Nginx.
+  - Protected by the `avatar-storage` Resilience4j circuit breaker (returning RFC 7807 `503` on active upload failure while keeping profile text edits and the rest of the app working) and monitored via `AvatarStorageHealthIndicator` (`UP`/`DEGRADED` HTTP `200`, `ROLE_ADMIN` details) and `storage_avatars_*` Prometheus metrics.
 - **SSE Connection Caps** (`LocalSseEmitterStore.java`, `RedisSseConnectionRegistry.java`, `frontend/nginx.conf`)
   - Enforces `app.sse.max-connections-per-user=3` globally across replicas via Redis (evicting the oldest stream with `event: replaced` before completing it so the old tab stops reconnecting). Nginx additionally caps active streams at 20 per IP.
 - **Transactional Outbox Pattern (Notification Emails)** (`NotificationEventListener.java`, `OutboxRelayService.java`, `V17__create_outbox_events_table.sql`, `SweepingService.java`)
@@ -140,6 +143,22 @@ management.endpoint.health.show-details=when_authorized
 management.endpoint.health.roles=ADMIN
 management.endpoint.health.status.order=down,out-of-service,degraded,up,unknown
 management.endpoint.health.status.http-mapping.degraded=200
+
+spring.servlet.multipart.max-file-size=2MB
+spring.servlet.multipart.max-request-size=3MB
+app.storage.avatars.max-size-bytes=2097152
+app.storage.avatars.dimension-px=256
+app.storage.s3.endpoint=${APP_STORAGE_S3_ENDPOINT:http://localhost:9000}
+app.storage.s3.region=${APP_STORAGE_S3_REGION:us-east-1}
+app.storage.s3.bucket=${APP_STORAGE_S3_BUCKET:managable-avatars}
+app.storage.s3.path-style-access=${APP_STORAGE_S3_PATH_STYLE_ACCESS:true}
+app.storage.s3.public-base-url=${APP_STORAGE_S3_PUBLIC_BASE_URL:/avatars}
+app.storage.s3.auto-create-bucket=${APP_STORAGE_S3_AUTO_CREATE_BUCKET:true}
+app.storage.s3.circuit-breaker.minimum-number-of-calls=3
+app.storage.s3.circuit-breaker.sliding-window-size=6
+app.storage.s3.circuit-breaker.failure-rate-threshold=50
+app.storage.s3.circuit-breaker.wait-duration-in-open-state=15s
+app.storage.s3.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
 
 spring.data.redis.host=${SPRING_DATA_REDIS_HOST:localhost}
 spring.data.redis.port=${SPRING_DATA_REDIS_PORT:6379}
