@@ -64,6 +64,24 @@ groups:
           summary: "auth-revocation circuit breaker is OPEN"
           description: "Resilience4j circuit breaker auth-revocation on {{ $labels.instance }} is open; JWT validation fails open."
 
+      - alert: RateLimiterDegraded
+        expr: ratelimit_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Distributed rate limiter is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} is failing open on Redis rate-limit checks and relying on Nginx outer limits."
+
+      - alert: RateLimiterCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="rate-limiter",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "rate-limiter circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker rate-limiter on {{ $labels.instance }} is open; rate limiting fails open."
+
       - alert: OutboxEmailFailuresDetected
         expr: increase(notifications_email_failures_total[5m]) > 0
         for: 0m
