@@ -4,6 +4,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
@@ -69,6 +70,17 @@ public class PostgresTestContainer {
             registry.add("app.storage.s3.access-key", () -> "minioadmin");
             registry.add("app.storage.s3.secret-key", () -> "minioadmin");
             registry.add("app.storage.s3.bucket", () -> "managable-avatars-test");
+        };
+    }
+
+    @Bean
+    DynamicPropertyRegistrar rateLimitTestDefaults(Environment environment) {
+        return registry -> {
+            if (Boolean.parseBoolean(environment.getProperty("app.ratelimit.test-strict", "false"))) {
+                return;
+            }
+            registry.add("app.ratelimit.auth.capacity", () -> 10_000);
+            registry.add("app.ratelimit.api.capacity", () -> 10_000);
         };
     }
 

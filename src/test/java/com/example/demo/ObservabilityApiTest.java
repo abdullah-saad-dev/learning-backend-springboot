@@ -64,12 +64,16 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("authRevocationCircuitBreaker")
     private CircuitBreaker authRevocationCircuitBreaker;
+    @Autowired
+    @Qualifier("rateLimiterCircuitBreaker")
+    private CircuitBreaker rateLimiterCircuitBreaker;
 
     @BeforeEach
     void setUp() {
         sseRedisCircuitBreaker.reset();
         avatarStorageCircuitBreaker.reset();
         authRevocationCircuitBreaker.reset();
+        rateLimiterCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -92,6 +96,7 @@ class ObservabilityApiTest {
         sseRedisCircuitBreaker.reset();
         avatarStorageCircuitBreaker.reset();
         authRevocationCircuitBreaker.reset();
+        rateLimiterCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -124,9 +129,13 @@ class ObservabilityApiTest {
         assertThat(adminUpDoc.<String>read("$.components.authRevocation.status")).isEqualTo("UP");
         assertThat(adminUpDoc.<String>read("$.components.authRevocation.details.mode")).isEqualTo("redis");
         assertThat(adminUpDoc.<String>read("$.components.authRevocation.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.rateLimiter.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.rateLimiter.details.mode")).isEqualTo("redis");
+        assertThat(adminUpDoc.<String>read("$.components.rateLimiter.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
 
         // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -196,6 +205,31 @@ class ObservabilityApiTest {
 
         authRevocationCircuitBreaker.reset();
         assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
+
+        // Open rate limiter circuit: app stays HTTP 200 DEGRADED; only ADMIN sees rateLimiter details
+        rateLimiterCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(0.0);
+
+        HttpResponse<String> pubRateLimitDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubRateLimitDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubRateLimitDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubRateLimitDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userRateLimitDown = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userRateLimitDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userRateLimitDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(userRateLimitDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminRateLimitDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminRateLimitDown.statusCode()).isEqualTo(200);
+        DocumentContext adminRateLimitDoc = JsonPath.parse(adminRateLimitDown.body());
+        assertThat(adminRateLimitDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminRateLimitDoc.<String>read("$.components.rateLimiter.status")).isEqualTo("DEGRADED");
+        assertThat(adminRateLimitDoc.<String>read("$.components.rateLimiter.details.mode")).isEqualTo("fail-open");
+        assertThat(adminRateLimitDoc.<String>read("$.components.rateLimiter.details.circuitState")).isEqualTo("OPEN");
+
+        rateLimiterCircuitBreaker.reset();
+        assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -271,6 +305,9 @@ class ObservabilityApiTest {
                 .contains("auth_revocation_fail_open_total")
                 .contains("auth_revocation_errors_total")
                 .contains("auth_revocation_health")
+                .contains("ratelimit_requests_total")
+                .contains("ratelimit_errors_total")
+                .contains("ratelimit_health")
                 .contains("resilience4j_circuitbreaker_state")
                 .contains("resilience4j_circuitbreaker_not_permitted_calls_total")
                 .contains("http_server_requests_seconds_bucket")
