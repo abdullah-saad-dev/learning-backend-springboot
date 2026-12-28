@@ -84,7 +84,13 @@ Pending items appear at the top; completed improvements are listed at the bottom
   - Refactored SSE behind Clean Architecture ports (`SseEventPublisher`, `SseConnectionRegistry`, `SseLocalDelivery`) so all Redis dependencies live solely inside `notifications/infrastructure/redis/`, enabling future migration to AWS adapters with zero changes to the broker or emitter store.
   - `RedisSseEventPublisher` and `RedisSseMessageListener` use fixed shared Redis Pub/Sub channels (`managable:sse:notifications`, `managable:sse:comments`, `managable:sse:evictions`) with Jackson 3 (`tools.jackson.databind.ObjectMapper`) serialization. If Redis publish fails, `NotificationSseBroker` logs the error and falls back to local replica delivery (other replicas catch up via `Last-Event-ID` PostgreSQL replay).
   - `RedisSseConnectionRegistry` enforces `app.sse.max-connections-per-user=3` **globally across replicas** using an atomic Lua script with a per-user monotonic counter (`INCR`) for strict FIFO ordering and per-connection TTL leases (`app.sse.redis.connection-lease-seconds=90`) refreshed via pipelined `EXPIRE` on every 25s heartbeat so crashed replicas auto-heal. Opening a 4th tab broadcasts an eviction command so the owning replica emits `event: replaced` and closes the oldest stream. If Redis is unreachable, cap enforcement degrades gracefully to local replica tracking.
-  - Added pre-registered metrics: `sse.redis.published` (`channel=...`), `sse.redis.received` (`channel=...`), `sse.redis.publish.errors` (`channel=...`), `sse.redis.receive.errors`, and `sse.redis.registry.errors`.
+  - Added pre-registered metrics: `sse.redis.published` (`channel=...`), `sse.redis.received` (`channel=...`), `sse.redis.publish.errors` (`channel=...`), `sse.redis.receive.errors`, `sse.redis.registry.errors`, `sse.redis.reconciliations`, and `sse.redis.health` (`1=UP, 0=DEGRADED`), plus Resilience4j `resilience4j_circuitbreaker_*` metrics.
+  - **Resilience4j Circuit Breaker & Automatic Recovery Reconciliation** (`ResilienceConfig.java`, `SseRedisConfig.java`, `RedisSseEventPublisher.java`, `RedisSseConnectionRegistry.java`, `NotificationSseBroker.java`, `LocalSseEmitterStore.java`, `SseRedisHealthIndicator.java`):
+    - Shared `CircuitBreakerRegistry` (`ResilienceConfig`) bound to Micrometer (`TaggedCircuitBreakerMetrics`) so Redis today and future external services (SMTP, S3/MinIO, Kafka) share consistent circuit breaking.
+    - The `sse-redis` circuit breaker short-circuits outages in 0ms to local replica delivery/cap enforcement instead of waiting on the 3s Redis socket timeout.
+    - `RedisMessageListenerContainer` uses a 2s recovery interval (`setRecoveryInterval(2000L)`).
+    - A Redis cluster epoch key (`managable:sse:epoch`) detects silent Redis restarts/flushes during the 25s heartbeat (`refreshLeases` returns `false`). On recovery from either an outage (`needsReconcile=true`) or a silent restart, each replica re-registers live local tabs (FIFO order), enforces global evictions, and broadcasts `event: resync` (`{"reason": "redis_recovered"}`) so open browser streams silently reload missed inbox notifications without disconnecting.
+    - Spring Boot's fatal Redis health check is disabled (`management.health.redis.enabled=false`) and replaced by `SseRedisHealthIndicator`, which reports custom status `DEGRADED` mapped to **HTTP `200`** (PostgreSQL `DOWN` still returns HTTP `503`). `management.endpoint.health.show-details=when_authorized` + `roles=ADMIN` keeps public `/actuator/health` minimal while giving admins full `components.sseRedis` diagnostics.
   - Added optional `docker-compose.scale.yml` + `frontend/nginx.scale.conf` to run 2 backend replicas (`:8080`, `:8081`) behind Nginx (`:5173`).
 - **SSE Connection Caps** (`LocalSseEmitterStore.java`, `RedisSseConnectionRegistry.java`, `frontend/nginx.conf`)
   - Enforces `app.sse.max-connections-per-user=3` globally across replicas via Redis (evicting the oldest stream with `event: replaced` before completing it so the old tab stops reconnecting). Nginx additionally caps active streams at 20 per IP.
@@ -123,6 +129,17 @@ app.sse.redis.channels.comments=managable:sse:comments
 app.sse.redis.channels.evictions=managable:sse:evictions
 app.sse.redis.key-prefix=managable:sse
 app.sse.redis.connection-lease-seconds=90
+app.sse.redis.circuit-breaker.minimum-number-of-calls=3
+app.sse.redis.circuit-breaker.sliding-window-size=6
+app.sse.redis.circuit-breaker.failure-rate-threshold=50
+app.sse.redis.circuit-breaker.wait-duration-in-open-state=15s
+app.sse.redis.circuit-breaker.permitted-number-of-calls-in-half-open-state=2
+
+management.health.redis.enabled=false
+management.endpoint.health.show-details=when_authorized
+management.endpoint.health.roles=ADMIN
+management.endpoint.health.status.order=down,out-of-service,degraded,up,unknown
+management.endpoint.health.status.http-mapping.degraded=200
 
 spring.data.redis.host=${SPRING_DATA_REDIS_HOST:localhost}
 spring.data.redis.port=${SPRING_DATA_REDIS_PORT:6379}
