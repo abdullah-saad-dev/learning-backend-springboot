@@ -11,8 +11,10 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "app.outbox.kafka")
 public record OutboxKafkaProperties(
         String emailTopic,
+        String userDeletedTopic,
         int partitions,
         String consumerGroup,
+        String userDeletedConsumerGroup,
         Duration sendTimeout,
         Retry retry,
         CircuitBreaker circuitBreaker
@@ -21,11 +23,17 @@ public record OutboxKafkaProperties(
         if (emailTopic == null || emailTopic.isBlank()) {
             emailTopic = "managable.outbox.emails";
         }
+        if (userDeletedTopic == null || userDeletedTopic.isBlank()) {
+            userDeletedTopic = "managable.users.deleted";
+        }
         if (partitions < 1) {
             partitions = 3;
         }
         if (consumerGroup == null || consumerGroup.isBlank()) {
             consumerGroup = "managable-email-workers";
+        }
+        if (userDeletedConsumerGroup == null || userDeletedConsumerGroup.isBlank()) {
+            userDeletedConsumerGroup = "managable-account-cleanup-workers";
         }
         if (sendTimeout == null || sendTimeout.isZero() || sendTimeout.isNegative()) {
             sendTimeout = Duration.ofSeconds(5);

@@ -1,6 +1,6 @@
 package com.example.demo.outbox;
 
-import com.example.demo.outbox.port.OutboxEmailMessage;
+import com.example.demo.outbox.port.OutboxMessage;
 import com.example.demo.outbox.port.OutboxMessagePublisher;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -24,8 +24,8 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Broker-agnostic outbox relay that publishes committed {@code PENDING} rows from
- * {@code outbox_events} to {@link OutboxMessagePublisher} (Kafka today, AWS SQS later).
+ * Broker-agnostic, event-type-agnostic outbox relay that publishes committed {@code PENDING}
+ * rows from {@code outbox_events} to {@link OutboxMessagePublisher} (Kafka today, AWS SQS later).
  * <p>
  * Combines an {@code AFTER_COMMIT} fast-path nudge (~10ms latency) with a 5-second
  * {@code FOR UPDATE SKIP LOCKED} safety-net poll so rows stay durable in PostgreSQL
@@ -115,14 +115,14 @@ public class OutboxRelayService {
     }
 
     public int pollAndDispatch() {
-        List<OutboxEmailMessage> claimed = transactionTemplate.execute(status -> {
+        List<OutboxMessage> claimed = transactionTemplate.execute(status -> {
             Instant now = clock.instant();
             Instant leaseUntil = now.plusSeconds(processingLeaseSeconds);
             List<OutboxEvent> due = outboxEventRepository.claimDueBatch(now, batchSize);
             if (due.isEmpty()) {
                 return List.of();
             }
-            List<OutboxEmailMessage> jobs = new ArrayList<>(due.size());
+            List<OutboxMessage> jobs = new ArrayList<>(due.size());
             for (OutboxEvent event : due) {
                 event.setStatus(OutboxStatus.PROCESSING);
                 event.setNextAttemptAt(leaseUntil);
@@ -136,7 +136,7 @@ public class OutboxRelayService {
             return 0;
         }
 
-        for (OutboxEmailMessage job : claimed) {
+        for (OutboxMessage job : claimed) {
             try {
                 emailTaskExecutor.execute(() -> publishJob(job));
             } catch (RejectedExecutionException ex) {
@@ -144,7 +144,7 @@ public class OutboxRelayService {
                 log.atWarn()
                         .setMessage("worker pool full; releasing outbox event back to PENDING")
                         .addKeyValue("eventId", job.eventId())
-                        .addKeyValue("notificationType", job.notificationType())
+                        .addKeyValue("eventType", job.eventType())
                         .log();
                 releaseToPending(job.eventId());
             }
@@ -153,7 +153,7 @@ public class OutboxRelayService {
     }
 
     void claimAndPublishSingle(UUID eventId) {
-        OutboxEmailMessage claimed = transactionTemplate.execute(status -> {
+        OutboxMessage claimed = transactionTemplate.execute(status -> {
             Instant now = clock.instant();
             Optional<OutboxEvent> maybeEvent = outboxEventRepository.claimById(eventId, now);
             if (maybeEvent.isEmpty()) {
@@ -171,18 +171,16 @@ public class OutboxRelayService {
         }
     }
 
-    void publishJob(OutboxEmailMessage job) {
+    void publishJob(OutboxMessage job) {
         String previousRequestId = MDC.get(REQUEST_ID_MDC_KEY);
         try {
             if (job.requestId() != null && !job.requestId().isBlank()) {
                 MDC.put(REQUEST_ID_MDC_KEY, job.requestId());
             }
-            if (isBlank(job.to()) || isBlank(job.subject()) || isBlank(job.body())) {
-                markPermanentlyFailed(job.eventId(), "Invalid outbox email payload: missing to, subject, or body");
-                return;
-            }
             messagePublisher.publish(job);
             markSent(job);
+        } catch (IllegalArgumentException ex) {
+            markPermanentlyFailed(job.eventId(), ex.getMessage());
         } catch (Exception ex) {
             handleFailure(job, ex);
         } finally {
@@ -203,7 +201,7 @@ public class OutboxRelayService {
                 }));
     }
 
-    private void markSent(OutboxEmailMessage job) {
+    private void markSent(OutboxMessage job) {
         transactionTemplate.executeWithoutResult(status ->
                 outboxEventRepository.findById(job.eventId()).ifPresent(event -> {
                     event.setStatus(OutboxStatus.SENT);
@@ -214,8 +212,8 @@ public class OutboxRelayService {
         log.atDebug()
                 .setMessage("outbox event published to message broker")
                 .addKeyValue("eventId", job.eventId())
-                .addKeyValue("type", job.notificationType())
-                .addKeyValue("email", job.to())
+                .addKeyValue("eventType", job.eventType())
+                .addKeyValue("aggregateId", job.aggregateId())
                 .log();
     }
 
@@ -231,13 +229,13 @@ public class OutboxRelayService {
                 }));
         metrics.recordEmailFailure();
         log.atError()
-                .setMessage("outbox event marked FAILED due to invalid payload")
+                .setMessage("outbox event marked FAILED due to invalid payload or unsupported event type")
                 .addKeyValue("eventId", eventId)
                 .addKeyValue("error", truncated)
                 .log();
     }
 
-    private void handleFailure(OutboxEmailMessage job, Exception ex) {
+    private void handleFailure(OutboxMessage job, Exception ex) {
         String error = truncate(ex.getClass().getSimpleName()
                 + (ex.getMessage() != null ? ": " + ex.getMessage() : ""));
         Instant now = clock.instant();
@@ -255,8 +253,8 @@ public class OutboxRelayService {
                                 .setMessage("outbox publish permanently failed after exhausting retries")
                                 .addKeyValue("eventId", job.eventId())
                                 .addKeyValue("attempts", nextAttempts)
-                                .addKeyValue("type", job.notificationType())
-                                .addKeyValue("email", job.to())
+                                .addKeyValue("eventType", job.eventType())
+                                .addKeyValue("aggregateId", job.aggregateId())
                                 .setCause(ex)
                                 .log();
                     } else {
@@ -269,8 +267,8 @@ public class OutboxRelayService {
                                 .addKeyValue("eventId", job.eventId())
                                 .addKeyValue("attempts", nextAttempts)
                                 .addKeyValue("retryDelaySeconds", delaySeconds)
-                                .addKeyValue("type", job.notificationType())
-                                .addKeyValue("email", job.to())
+                                .addKeyValue("eventType", job.eventType())
+                                .addKeyValue("aggregateId", job.aggregateId())
                                 .setCause(ex)
                                 .log();
                     }
@@ -296,26 +294,16 @@ public class OutboxRelayService {
         return parsed.isEmpty() ? List.of(30L, 120L, 600L, 1800L, 7200L) : parsed;
     }
 
-    private static OutboxEmailMessage toMessage(OutboxEvent event) {
+    private static OutboxMessage toMessage(OutboxEvent event) {
         Map<String, Object> payload = event.getPayload() != null ? event.getPayload() : Map.of();
-        return new OutboxEmailMessage(
+        return new OutboxMessage(
                 event.getId(),
                 event.getAggregateType(),
                 event.getAggregateId(),
-                asString(payload.get("to")),
-                asString(payload.get("subject")),
-                asString(payload.get("body")),
-                asString(payload.get("notificationType")),
+                event.getEventType(),
+                payload,
                 event.getRequestId()
         );
-    }
-
-    private static String asString(Object value) {
-        return value != null ? value.toString() : null;
-    }
-
-    private static boolean isBlank(String value) {
-        return value == null || value.isBlank();
     }
 
     private static String truncate(String message) {

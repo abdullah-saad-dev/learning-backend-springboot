@@ -9,7 +9,7 @@ import com.example.demo.auth.service.SweepingService;
 import com.example.demo.notifications.entity.Notification;
 import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.repository.NotificationRepository;
-import com.example.demo.outbox.port.OutboxEmailMessage;
+import com.example.demo.outbox.port.OutboxMessage;
 import com.example.demo.outbox.port.OutboxMessagePublisher;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,7 +69,7 @@ class OutboxRelayServiceTest {
     private MutableClock clock;
     private SimpleMeterRegistry meterRegistry;
     private OutboxMetrics outboxMetrics;
-    private List<OutboxEmailMessage> publishedMessages;
+    private List<OutboxMessage> publishedMessages;
     private RuntimeException nextPublishError;
     private OutboxRelayService relay;
 
@@ -92,10 +92,11 @@ class OutboxRelayServiceTest {
 
         assertThat(claimed).isEqualTo(1);
         assertThat(publishedMessages).hasSize(1);
-        OutboxEmailMessage msg = publishedMessages.getFirst();
+        OutboxMessage msg = publishedMessages.getFirst();
         assertThat(msg.eventId()).isEqualTo(saved.getId());
-        assertThat(msg.to()).isEqualTo("alice@example.com");
-        assertThat(msg.subject()).isEqualTo("Task assigned");
+        assertThat(msg.eventType()).isEqualTo(OutboxMessage.EVENT_EMAIL_NOTIFICATION);
+        assertThat(msg.payload()).containsEntry("to", "alice@example.com");
+        assertThat(msg.payload()).containsEntry("subject", "Task assigned");
 
         OutboxEvent updated = outboxEventRepository.findById(saved.getId()).orElseThrow();
         assertThat(updated.getStatus()).isEqualTo(OutboxStatus.SENT);

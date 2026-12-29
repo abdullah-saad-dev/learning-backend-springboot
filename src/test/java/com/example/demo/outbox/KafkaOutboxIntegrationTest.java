@@ -126,11 +126,11 @@ class KafkaOutboxIntegrationTest {
         );
         double dedupBefore = meterRegistry.get("notifications.email.deduplicated").counter().count();
 
-        messagePublisher.publish(msg);
+        messagePublisher.publish(msg.toOutboxMessage());
         awaitUntil(() -> recordingMailSender.countFor("dedupe@example.com") == 1, Duration.ofSeconds(15));
         awaitUntil(() -> processedOutboxEventRepository.existsById(eventId), Duration.ofSeconds(5));
 
-        messagePublisher.publish(msg);
+        messagePublisher.publish(msg.toOutboxMessage());
         awaitUntil(() -> meterRegistry.get("notifications.email.deduplicated").counter().count() >= dedupBefore + 1.0,
                 Duration.ofSeconds(15));
 
@@ -154,8 +154,8 @@ class KafkaOutboxIntegrationTest {
                 "task_assigned", "req-healthy"
         );
 
-        messagePublisher.publish(poison);
-        messagePublisher.publish(healthy);
+        messagePublisher.publish(poison.toOutboxMessage());
+        messagePublisher.publish(healthy.toOutboxMessage());
 
         awaitUntil(() -> recordingMailSender.countFor("healthy@example.com") == 1, Duration.ofSeconds(15));
         awaitUntil(() -> meterRegistry.get("outbox.kafka.dlt").counter().count() >= dltBefore + 1.0,
@@ -177,7 +177,7 @@ class KafkaOutboxIntegrationTest {
                 "task_assigned", "req-cb"
         );
 
-        assertThatThrownBy(() -> messagePublisher.publish(msg))
+        assertThatThrownBy(() -> messagePublisher.publish(msg.toOutboxMessage()))
                 .isInstanceOf(CallNotPermittedException.class);
     }
 

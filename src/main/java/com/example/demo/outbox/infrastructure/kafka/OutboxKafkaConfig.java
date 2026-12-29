@@ -29,6 +29,14 @@ public class OutboxKafkaConfig {
                 .build();
     }
 
+    @Bean
+    NewTopic outboxUserDeletedTopic(OutboxKafkaProperties properties) {
+        return TopicBuilder.name(properties.userDeletedTopic())
+                .partitions(properties.partitions())
+                .replicas(1)
+                .build();
+    }
+
     @Bean("outboxKafkaCircuitBreaker")
     CircuitBreaker outboxKafkaCircuitBreaker(CircuitBreakerRegistry registry,
                                              OutboxKafkaProperties properties) {
