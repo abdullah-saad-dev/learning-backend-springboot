@@ -75,8 +75,24 @@
   color: var(--txt-mute);
 }
 .auth-otp-links button:hover { color: var(--txt); }
-.auth-otp-links button.accent { color: var(--txt-dim); }
-.auth-otp-links button.accent:hover { color: var(--txt); }
+.auth-otp-links button.accent {
+  padding: 5px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-hi);
+  background: var(--raised);
+  color: var(--txt);
+  font-weight: 500;
+  transition: background .12s var(--ease), border-color .12s var(--ease), color .12s var(--ease);
+}
+.auth-otp-links button.accent:hover:not(:disabled) {
+  background: var(--raised-hi);
+  border-color: #3a3f4b;
+  color: var(--txt);
+}
+.auth-otp-links button.accent:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .auth-req {
   display: flex;
