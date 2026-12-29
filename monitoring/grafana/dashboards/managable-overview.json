@@ -2,10 +2,10 @@
   "id": null,
   "uid": "managable-overview",
   "title": "Managable — Production Overview",
-  "tags": ["managable", "spring-boot", "redis", "s3", "security", "ratelimit"],
+  "tags": ["managable", "spring-boot", "redis", "s3", "security", "ratelimit", "kafka"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 4,
+  "version": 5,
   "refresh": "10s",
   "time": { "from": "now-30m", "to": "now" },
   "editable": true,
@@ -137,18 +137,68 @@
     },
 
     {
+      "id": 9,
+      "type": "stat",
+      "title": "Outbox Kafka Health",
+      "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 5 },
+      "targets": [{ "expr": "min(outbox_kafka_health)", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DEGRADED", "color": "orange" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      },
+      "options": { "colorMode": "background", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Kafka Published (5m)",
+      "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 5 },
+      "targets": [{ "expr": "sum(increase(outbox_kafka_published_total[5m])) or vector(0)", "refId": "A" }],
+      "options": { "colorMode": "value", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Kafka DLT Messages (5m)",
+      "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 5 },
+      "targets": [{ "expr": "sum(increase(outbox_kafka_dlt_total[5m])) or vector(0)", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }
+        }
+      },
+      "options": { "colorMode": "background", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Deduplicated Emails (5m)",
+      "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 5 },
+      "targets": [{ "expr": "sum(increase(notifications_email_deduplicated_total[5m])) or vector(0)", "refId": "A" }],
+      "options": { "colorMode": "value", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+
+    {
       "id": 200,
       "type": "row",
       "title": "HTTP Traffic & Latency",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 }
     },
     {
       "id": 10,
       "type": "timeseries",
       "title": "HTTP Request Rate by Status Class",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 6 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 10 },
       "targets": [
         { "expr": "sum by (status) (rate(http_server_requests_seconds_count[1m]))", "legendFormat": "{{status}}", "refId": "A" }
       ],
@@ -159,7 +209,7 @@
       "type": "timeseries",
       "title": "HTTP Request Latency (p95 / p99)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 6 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 10 },
       "targets": [
         { "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))", "legendFormat": "p95", "refId": "A" },
         { "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))", "legendFormat": "p99", "refId": "B" }
@@ -171,7 +221,7 @@
       "type": "timeseries",
       "title": "HTTP 5xx Error Rate (%)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 6 },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 10 },
       "targets": [
         {
           "expr": "100 * (sum(rate(http_server_requests_seconds_count{status=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001)",
@@ -187,14 +237,14 @@
       "type": "row",
       "title": "Security: JWT Revocation & Rate Limiting",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 13 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 17 }
     },
     {
       "id": 60,
       "type": "timeseries",
       "title": "Distributed Rate Limiting (5m increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 18 },
       "targets": [
         { "expr": "sum by (tier, outcome) (increase(ratelimit_requests_total[5m]))", "legendFormat": "{{tier}} — {{outcome}}", "refId": "A" },
         { "expr": "sum(increase(ratelimit_errors_total[5m]))", "legendFormat": "redis errors", "refId": "B" }
@@ -205,7 +255,7 @@
       "type": "timeseries",
       "title": "JWT Revocation Activity (5m increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 18 },
       "targets": [
         { "expr": "sum by (scope) (increase(auth_jwt_revocations_total[5m]))", "legendFormat": "revoked ({{scope}})", "refId": "A" },
         { "expr": "sum by (reason) (increase(auth_jwt_revoked_rejected_total[5m]))", "legendFormat": "rejected ({{reason}})", "refId": "B" },
@@ -219,14 +269,14 @@
       "type": "row",
       "title": "Real-Time SSE & Redis Cluster",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 21 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 25 }
     },
     {
       "id": 20,
       "type": "timeseries",
       "title": "Active SSE Emitters per Instance",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 22 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 26 },
       "targets": [
         { "expr": "sse_emitters_active", "legendFormat": "{{instance}}", "refId": "A" }
       ]
@@ -236,7 +286,7 @@
       "type": "timeseries",
       "title": "Redis Pub/Sub Published vs Received",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 22 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 26 },
       "targets": [
         { "expr": "sum by (channel) (rate(sse_redis_published_total[1m]))", "legendFormat": "pub {{channel}}", "refId": "A" },
         { "expr": "sum by (channel) (rate(sse_redis_received_total[1m]))", "legendFormat": "sub {{channel}}", "refId": "B" }
@@ -248,7 +298,7 @@
       "type": "timeseries",
       "title": "SSE Evictions, Replays & Redis Errors",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 22 },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 26 },
       "targets": [
         { "expr": "sum(increase(sse_emitters_evicted_total[5m]))", "legendFormat": "evictions", "refId": "A" },
         { "expr": "sum by (outcome) (increase(sse_replays_total[5m]))", "legendFormat": "replay {{outcome}}", "refId": "B" },
@@ -262,14 +312,14 @@
       "type": "row",
       "title": "Avatar Storage (S3 / MinIO)",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 29 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 33 }
     },
     {
       "id": 30,
       "type": "timeseries",
       "title": "Avatar Operations (5m increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 30 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 34 },
       "targets": [
         { "expr": "sum(increase(storage_avatars_uploads_total[5m]))", "legendFormat": "uploads", "refId": "A" },
         { "expr": "sum(increase(storage_avatars_deletes_total[5m]))", "legendFormat": "deletes", "refId": "B" },
@@ -282,7 +332,7 @@
       "type": "timeseries",
       "title": "Circuit Breaker Short-Circuited Calls",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 30 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 34 },
       "targets": [
         { "expr": "sum by (name) (increase(resilience4j_circuitbreaker_not_permitted_calls_total[5m]))", "legendFormat": "{{name}}", "refId": "A" }
       ]
@@ -293,21 +343,23 @@
       "type": "row",
       "title": "Outbox Email Delivery & Nightly Sweep",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 37 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 41 }
     },
     {
       "id": 40,
       "type": "timeseries",
-      "title": "Email Delivery: Outbox & Signup OTP (5m increase)",
+      "title": "Email Delivery: Outbox, Kafka & Signup OTP (5m increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 38 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 42 },
       "targets": [
         { "expr": "sum(increase(notifications_email_sent_total[5m]))", "legendFormat": "outbox sent", "refId": "A" },
         { "expr": "sum(increase(notifications_email_retries_total[5m]))", "legendFormat": "outbox retries", "refId": "B" },
         { "expr": "sum(increase(notifications_email_failures_total[5m]))", "legendFormat": "outbox failures", "refId": "C" },
         { "expr": "sum(increase(notifications_email_pool_rejected_total[5m]))", "legendFormat": "outbox pool rejected", "refId": "D" },
         { "expr": "sum(increase(auth_otp_sent_total[5m]))", "legendFormat": "otp sent (sync)", "refId": "E" },
-        { "expr": "sum(increase(auth_otp_send_failures_total[5m]))", "legendFormat": "otp failed (sync)", "refId": "F" }
+        { "expr": "sum(increase(auth_otp_send_failures_total[5m]))", "legendFormat": "otp failed (sync)", "refId": "F" },
+        { "expr": "sum(increase(outbox_kafka_dlt_total[5m]))", "legendFormat": "kafka dlt", "refId": "G" },
+        { "expr": "sum(increase(notifications_email_deduplicated_total[5m]))", "legendFormat": "deduplicated", "refId": "H" }
       ]
     },
     {
@@ -315,7 +367,7 @@
       "type": "timeseries",
       "title": "Domain Events & Sweep Deletes (1h increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 38 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 42 },
       "targets": [
         { "expr": "sum by (type) (increase(notifications_total[1h]))", "legendFormat": "notif {{type}}", "refId": "A" },
         { "expr": "sum(increase(comments_total[1h]))", "legendFormat": "comments", "refId": "B" },
@@ -328,14 +380,14 @@
       "type": "row",
       "title": "JVM & PostgreSQL Connection Pool",
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 45 }
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 49 }
     },
     {
       "id": 50,
       "type": "timeseries",
       "title": "JVM Heap Used vs Max",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 46 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 50 },
       "targets": [
         { "expr": "sum by (instance) (jvm_memory_used_bytes{area=\"heap\"})", "legendFormat": "used {{instance}}", "refId": "A" },
         { "expr": "sum by (instance) (jvm_memory_max_bytes{area=\"heap\"})", "legendFormat": "max {{instance}}", "refId": "B" }
@@ -347,7 +399,7 @@
       "type": "timeseries",
       "title": "GC Pause Time (rate)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 46 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 50 },
       "targets": [
         { "expr": "sum by (action) (rate(jvm_gc_pause_seconds_sum[5m]))", "legendFormat": "{{action}}", "refId": "A" }
       ],
@@ -358,7 +410,7 @@
       "type": "timeseries",
       "title": "HikariCP Connections",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
-      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 46 },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 50 },
       "targets": [
         { "expr": "sum(hikaricp_connections_active)", "legendFormat": "active", "refId": "A" },
         { "expr": "sum(hikaricp_connections_idle)", "legendFormat": "idle", "refId": "B" },

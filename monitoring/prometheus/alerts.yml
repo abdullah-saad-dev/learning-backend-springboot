@@ -82,6 +82,24 @@ groups:
           summary: "rate-limiter circuit breaker is OPEN"
           description: "Resilience4j circuit breaker rate-limiter on {{ $labels.instance }} is open; rate limiting fails open."
 
+      - alert: OutboxKafkaDegraded
+        expr: outbox_kafka_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox Kafka broker is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} cannot reach Kafka; outbox email events remain safely PENDING in PostgreSQL."
+
+      - alert: OutboxKafkaCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="outbox-kafka",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox-kafka circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker outbox-kafka on {{ $labels.instance }} is open; outbox rows retry via the 5s safety-net relay."
+
       - alert: OutboxEmailFailuresDetected
         expr: increase(notifications_email_failures_total[5m]) > 0
         for: 0m
