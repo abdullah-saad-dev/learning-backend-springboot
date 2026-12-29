@@ -230,13 +230,22 @@ class AccountDeletionIntegrationTest {
         // SSE stream closed
         assertThat(sseBroker.activeConnectionCount(leavingId)).isZero();
 
-        // Avatar removed from MinIO
-        HttpResponse<Void> afterDelete = httpClient.send(
-                HttpRequest.newBuilder(URI.create(minioEndpoint + "/" + bucket + "/" + objectKey))
-                        .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                        .build(),
-                HttpResponse.BodyHandlers.discarding());
-        assertThat(afterDelete.statusCode()).isEqualTo(404);
+        // Avatar removed asynchronously from MinIO via Outbox -> Kafka
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(15).toNanos();
+        int afterStatus = 200;
+        while (System.nanoTime() < deadline) {
+            HttpResponse<Void> afterDelete = httpClient.send(
+                    HttpRequest.newBuilder(URI.create(minioEndpoint + "/" + bucket + "/" + objectKey))
+                            .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                            .build(),
+                    HttpResponse.BodyHandlers.discarding());
+            afterStatus = afterDelete.statusCode();
+            if (afterStatus == 404) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        assertThat(afterStatus).isEqualTo(404);
 
         // Previous JWT is immediately revoked in Redis
         mvc.perform(get("/auth/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
