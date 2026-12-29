@@ -1,15 +1,15 @@
 package com.example.demo.outbox;
 
-import io.micrometer.core.instrument.Counter;
-import io.micrometer.core.instrument.MeterRegistry;
+import com.example.demo.outbox.port.OutboxEmailMessage;
+import com.example.demo.outbox.port.OutboxMessagePublisher;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
@@ -18,18 +18,18 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Background relay that claims due {@code PENDING} rows from {@code outbox_events} using
- * {@code FOR UPDATE SKIP LOCKED}, releases the DB transaction immediately, and dispatches
- * SMTP sends on the bounded {@code emailTaskExecutor}.
+ * Broker-agnostic outbox relay that publishes committed {@code PENDING} rows from
+ * {@code outbox_events} to {@link OutboxMessagePublisher} (Kafka today, AWS SQS later).
  * <p>
- * Transient SMTP failures retry with configured exponential backoff until {@code maxAttempts},
- * after which the row is marked {@code FAILED}. If the in-memory worker queue is full, rejected
- * rows are returned to {@code PENDING} without consuming a retry attempt.
+ * Combines an {@code AFTER_COMMIT} fast-path nudge (~10ms latency) with a 5-second
+ * {@code FOR UPDATE SKIP LOCKED} safety-net poll so rows stay durable in PostgreSQL
+ * whenever the broker is temporarily unavailable or the JVM crashes mid-publish.
  */
 @Slf4j
 @Service
@@ -39,61 +39,56 @@ public class OutboxRelayService {
     private static final String REQUEST_ID_MDC_KEY = "requestId";
 
     private final OutboxEventRepository outboxEventRepository;
-    private final JavaMailSender mailSender;
+    private final OutboxMessagePublisher messagePublisher;
     private final TransactionTemplate transactionTemplate;
     private final Executor emailTaskExecutor;
     private final Clock clock;
-    private final String mailFrom;
+    private final OutboxMetrics metrics;
     private final boolean relayEnabled;
     private final int batchSize;
     private final int maxAttempts;
     private final List<Long> retryDelaysSeconds;
     private final long processingLeaseSeconds;
-    private final Counter emailSentCounter;
-    private final Counter emailRetriesCounter;
-    private final Counter emailFailuresCounter;
-    private final Counter poolRejectedCounter;
-    private final Counter recoveredCounter;
 
     public OutboxRelayService(
             OutboxEventRepository outboxEventRepository,
-            JavaMailSender mailSender,
+            OutboxMessagePublisher messagePublisher,
             TransactionTemplate transactionTemplate,
             @Qualifier("emailTaskExecutor") Executor emailTaskExecutor,
             Clock clock,
-            MeterRegistry meterRegistry,
-            @Value("${app.mail.from:no-reply@managable.local}") String mailFrom,
+            OutboxMetrics metrics,
             @Value("${app.outbox.relay-enabled:true}") boolean relayEnabled,
             @Value("${app.outbox.batch-size:20}") int batchSize,
             @Value("${app.outbox.max-attempts:6}") int maxAttempts,
             @Value("${app.outbox.retry-delays-seconds:30,120,600,1800,7200}") String retryDelaysConfig,
             @Value("${app.outbox.processing-lease-seconds:300}") long processingLeaseSeconds) {
         this.outboxEventRepository = outboxEventRepository;
-        this.mailSender = mailSender;
+        this.messagePublisher = messagePublisher;
         this.transactionTemplate = transactionTemplate;
         this.emailTaskExecutor = emailTaskExecutor;
         this.clock = clock;
-        this.mailFrom = mailFrom;
+        this.metrics = metrics;
         this.relayEnabled = relayEnabled;
         this.batchSize = Math.max(batchSize, 1);
         this.maxAttempts = Math.max(maxAttempts, 1);
         this.retryDelaysSeconds = parseRetryDelays(retryDelaysConfig);
         this.processingLeaseSeconds = Math.max(processingLeaseSeconds, 1);
-        this.emailSentCounter = Counter.builder("notifications.email.sent")
-                .description("Outbox notification emails sent successfully")
-                .register(meterRegistry);
-        this.emailRetriesCounter = Counter.builder("notifications.email.retries")
-                .description("Outbox notification email retry attempts scheduled")
-                .register(meterRegistry);
-        this.emailFailuresCounter = Counter.builder("notifications.email.failures")
-                .description("Outbox notification emails permanently failed")
-                .register(meterRegistry);
-        this.poolRejectedCounter = Counter.builder("notifications.email.pool.rejected")
-                .description("Outbox email jobs rejected because the worker pool queue was full")
-                .register(meterRegistry);
-        this.recoveredCounter = Counter.builder("outbox.events.recovered")
-                .description("Expired PROCESSING outbox events recovered back to PENDING")
-                .register(meterRegistry);
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onOutboxEventCreated(OutboxEventCreatedEvent event) {
+        if (!relayEnabled || event == null || event.eventId() == null) {
+            return;
+        }
+        try {
+            emailTaskExecutor.execute(() -> claimAndPublishSingle(event.eventId()));
+        } catch (RejectedExecutionException ex) {
+            metrics.recordPoolRejected();
+            log.atDebug()
+                    .setMessage("fast-path outbox publish deferred to scheduled safety-net relay")
+                    .addKeyValue("eventId", event.eventId())
+                    .log();
+        }
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval-ms:5000}")
@@ -110,7 +105,7 @@ public class OutboxRelayService {
                 outboxEventRepository.recoverExpiredProcessing(clock.instant()));
         int count = recovered != null ? recovered : 0;
         if (count > 0) {
-            recoveredCounter.increment(count);
+            metrics.recordRecovered(count);
             log.atWarn()
                     .setMessage("recovered expired PROCESSING outbox events back to PENDING")
                     .addKeyValue("recoveredCount", count)
@@ -120,19 +115,19 @@ public class OutboxRelayService {
     }
 
     public int pollAndDispatch() {
-        List<ClaimedEmailJob> claimed = transactionTemplate.execute(status -> {
+        List<OutboxEmailMessage> claimed = transactionTemplate.execute(status -> {
             Instant now = clock.instant();
             Instant leaseUntil = now.plusSeconds(processingLeaseSeconds);
             List<OutboxEvent> due = outboxEventRepository.claimDueBatch(now, batchSize);
             if (due.isEmpty()) {
                 return List.of();
             }
-            List<ClaimedEmailJob> jobs = new ArrayList<>(due.size());
+            List<OutboxEmailMessage> jobs = new ArrayList<>(due.size());
             for (OutboxEvent event : due) {
                 event.setStatus(OutboxStatus.PROCESSING);
                 event.setNextAttemptAt(leaseUntil);
                 outboxEventRepository.save(event);
-                jobs.add(toJob(event));
+                jobs.add(toMessage(event));
             }
             return jobs;
         });
@@ -141,39 +136,52 @@ public class OutboxRelayService {
             return 0;
         }
 
-        for (ClaimedEmailJob job : claimed) {
+        for (OutboxEmailMessage job : claimed) {
             try {
-                emailTaskExecutor.execute(() -> dispatchEmailJob(job));
+                emailTaskExecutor.execute(() -> publishJob(job));
             } catch (RejectedExecutionException ex) {
-                poolRejectedCounter.increment();
+                metrics.recordPoolRejected();
                 log.atWarn()
-                        .setMessage("email worker pool full; releasing outbox event back to PENDING")
-                        .addKeyValue("eventId", job.id())
+                        .setMessage("worker pool full; releasing outbox event back to PENDING")
+                        .addKeyValue("eventId", job.eventId())
                         .addKeyValue("notificationType", job.notificationType())
                         .log();
-                releaseToPending(job.id());
+                releaseToPending(job.eventId());
             }
         }
         return claimed.size();
     }
 
-    void dispatchEmailJob(ClaimedEmailJob job) {
+    void claimAndPublishSingle(UUID eventId) {
+        OutboxEmailMessage claimed = transactionTemplate.execute(status -> {
+            Instant now = clock.instant();
+            Optional<OutboxEvent> maybeEvent = outboxEventRepository.claimById(eventId, now);
+            if (maybeEvent.isEmpty()) {
+                return null;
+            }
+            OutboxEvent event = maybeEvent.get();
+            event.setStatus(OutboxStatus.PROCESSING);
+            event.setNextAttemptAt(now.plusSeconds(processingLeaseSeconds));
+            outboxEventRepository.save(event);
+            return toMessage(event);
+        });
+
+        if (claimed != null) {
+            publishJob(claimed);
+        }
+    }
+
+    void publishJob(OutboxEmailMessage job) {
         String previousRequestId = MDC.get(REQUEST_ID_MDC_KEY);
         try {
             if (job.requestId() != null && !job.requestId().isBlank()) {
                 MDC.put(REQUEST_ID_MDC_KEY, job.requestId());
             }
             if (isBlank(job.to()) || isBlank(job.subject()) || isBlank(job.body())) {
-                markPermanentlyFailed(job.id(), "Invalid outbox email payload: missing to, subject, or body");
+                markPermanentlyFailed(job.eventId(), "Invalid outbox email payload: missing to, subject, or body");
                 return;
             }
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(mailFrom);
-            message.setTo(job.to());
-            message.setSubject(job.subject());
-            message.setText(job.body());
-            mailSender.send(message);
-
+            messagePublisher.publish(job);
             markSent(job);
         } catch (Exception ex) {
             handleFailure(job, ex);
@@ -195,18 +203,17 @@ public class OutboxRelayService {
                 }));
     }
 
-    private void markSent(ClaimedEmailJob job) {
+    private void markSent(OutboxEmailMessage job) {
         transactionTemplate.executeWithoutResult(status ->
-                outboxEventRepository.findById(job.id()).ifPresent(event -> {
+                outboxEventRepository.findById(job.eventId()).ifPresent(event -> {
                     event.setStatus(OutboxStatus.SENT);
                     event.setProcessedAt(clock.instant());
                     event.setLastError(null);
                     outboxEventRepository.save(event);
                 }));
-        emailSentCounter.increment();
-        log.atInfo()
-                .setMessage("outbox notification email sent")
-                .addKeyValue("eventId", job.id())
+        log.atDebug()
+                .setMessage("outbox event published to message broker")
+                .addKeyValue("eventId", job.eventId())
                 .addKeyValue("type", job.notificationType())
                 .addKeyValue("email", job.to())
                 .log();
@@ -222,7 +229,7 @@ public class OutboxRelayService {
                     event.setLastError(truncated);
                     outboxEventRepository.save(event);
                 }));
-        emailFailuresCounter.increment();
+        metrics.recordEmailFailure();
         log.atError()
                 .setMessage("outbox event marked FAILED due to invalid payload")
                 .addKeyValue("eventId", eventId)
@@ -230,23 +237,23 @@ public class OutboxRelayService {
                 .log();
     }
 
-    private void handleFailure(ClaimedEmailJob job, Exception ex) {
+    private void handleFailure(OutboxEmailMessage job, Exception ex) {
         String error = truncate(ex.getClass().getSimpleName()
                 + (ex.getMessage() != null ? ": " + ex.getMessage() : ""));
         Instant now = clock.instant();
 
         transactionTemplate.executeWithoutResult(status ->
-                outboxEventRepository.findById(job.id()).ifPresent(event -> {
+                outboxEventRepository.findById(job.eventId()).ifPresent(event -> {
                     int nextAttempts = event.getAttempts() + 1;
                     event.setAttempts(nextAttempts);
                     event.setLastError(error);
                     if (nextAttempts >= maxAttempts) {
                         event.setStatus(OutboxStatus.FAILED);
                         event.setProcessedAt(now);
-                        emailFailuresCounter.increment();
+                        metrics.recordEmailFailure();
                         log.atError()
-                                .setMessage("outbox email permanently failed after exhausting retries")
-                                .addKeyValue("eventId", job.id())
+                                .setMessage("outbox publish permanently failed after exhausting retries")
+                                .addKeyValue("eventId", job.eventId())
                                 .addKeyValue("attempts", nextAttempts)
                                 .addKeyValue("type", job.notificationType())
                                 .addKeyValue("email", job.to())
@@ -256,10 +263,10 @@ public class OutboxRelayService {
                         long delaySeconds = delayForRetry(nextAttempts);
                         event.setStatus(OutboxStatus.PENDING);
                         event.setNextAttemptAt(now.plusSeconds(delaySeconds));
-                        emailRetriesCounter.increment();
+                        metrics.recordEmailRetry();
                         log.atWarn()
-                                .setMessage("outbox email failed; scheduled retry")
-                                .addKeyValue("eventId", job.id())
+                                .setMessage("outbox publish failed; scheduled retry")
+                                .addKeyValue("eventId", job.eventId())
                                 .addKeyValue("attempts", nextAttempts)
                                 .addKeyValue("retryDelaySeconds", delaySeconds)
                                 .addKeyValue("type", job.notificationType())
@@ -289,10 +296,12 @@ public class OutboxRelayService {
         return parsed.isEmpty() ? List.of(30L, 120L, 600L, 1800L, 7200L) : parsed;
     }
 
-    private static ClaimedEmailJob toJob(OutboxEvent event) {
+    private static OutboxEmailMessage toMessage(OutboxEvent event) {
         Map<String, Object> payload = event.getPayload() != null ? event.getPayload() : Map.of();
-        return new ClaimedEmailJob(
+        return new OutboxEmailMessage(
                 event.getId(),
+                event.getAggregateType(),
+                event.getAggregateId(),
                 asString(payload.get("to")),
                 asString(payload.get("subject")),
                 asString(payload.get("body")),
@@ -314,15 +323,5 @@ public class OutboxRelayService {
             return null;
         }
         return message.length() > MAX_ERROR_LENGTH ? message.substring(0, MAX_ERROR_LENGTH) : message;
-    }
-
-    record ClaimedEmailJob(
-            UUID id,
-            String to,
-            String subject,
-            String body,
-            String notificationType,
-            String requestId
-    ) {
     }
 }

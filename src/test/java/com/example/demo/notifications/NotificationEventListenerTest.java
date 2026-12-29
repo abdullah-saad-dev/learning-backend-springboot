@@ -59,6 +59,7 @@ class NotificationEventListenerTest {
                 userRepository,
                 projectRepository,
                 outboxEventRepository,
+                event -> { },
                 clock
         );
 

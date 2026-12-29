@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
@@ -20,6 +21,15 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
         FOR UPDATE SKIP LOCKED
     """, nativeQuery = true)
     List<OutboxEvent> claimDueBatch(@Param("now") Instant now, @Param("batchSize") int batchSize);
+
+    @Query(value = """
+        SELECT * FROM outbox_events
+        WHERE id = :id
+          AND status = 'PENDING'
+          AND next_attempt_at <= :now
+        FOR UPDATE SKIP LOCKED
+    """, nativeQuery = true)
+    Optional<OutboxEvent> claimById(@Param("id") UUID id, @Param("now") Instant now);
 
     @Modifying(clearAutomatically = true)
     @Query("""

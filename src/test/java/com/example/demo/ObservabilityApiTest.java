@@ -67,6 +67,9 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("rateLimiterCircuitBreaker")
     private CircuitBreaker rateLimiterCircuitBreaker;
+    @Autowired
+    @Qualifier("outboxKafkaCircuitBreaker")
+    private CircuitBreaker outboxKafkaCircuitBreaker;
 
     @BeforeEach
     void setUp() {
@@ -74,6 +77,7 @@ class ObservabilityApiTest {
         avatarStorageCircuitBreaker.reset();
         authRevocationCircuitBreaker.reset();
         rateLimiterCircuitBreaker.reset();
+        outboxKafkaCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -97,6 +101,7 @@ class ObservabilityApiTest {
         avatarStorageCircuitBreaker.reset();
         authRevocationCircuitBreaker.reset();
         rateLimiterCircuitBreaker.reset();
+        outboxKafkaCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -132,10 +137,14 @@ class ObservabilityApiTest {
         assertThat(adminUpDoc.<String>read("$.components.rateLimiter.status")).isEqualTo("UP");
         assertThat(adminUpDoc.<String>read("$.components.rateLimiter.details.mode")).isEqualTo("redis");
         assertThat(adminUpDoc.<String>read("$.components.rateLimiter.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.outboxKafka.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.outboxKafka.details.mode")).isEqualTo("kafka");
+        assertThat(adminUpDoc.<String>read("$.components.outboxKafka.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(1.0);
 
         // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -230,6 +239,26 @@ class ObservabilityApiTest {
 
         rateLimiterCircuitBreaker.reset();
         assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
+
+        // Open outbox Kafka circuit: app stays HTTP 200 DEGRADED; only ADMIN sees outboxKafka details
+        outboxKafkaCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(0.0);
+
+        HttpResponse<String> pubKafkaDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubKafkaDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubKafkaDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubKafkaDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminKafkaDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminKafkaDown.statusCode()).isEqualTo(200);
+        DocumentContext adminKafkaDoc = JsonPath.parse(adminKafkaDown.body());
+        assertThat(adminKafkaDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminKafkaDoc.<String>read("$.components.outboxKafka.status")).isEqualTo("DEGRADED");
+        assertThat(adminKafkaDoc.<String>read("$.components.outboxKafka.details.mode")).isEqualTo("outbox-pending");
+        assertThat(adminKafkaDoc.<String>read("$.components.outboxKafka.details.circuitState")).isEqualTo("OPEN");
+
+        outboxKafkaCircuitBreaker.reset();
+        assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -317,6 +346,11 @@ class ObservabilityApiTest {
                 .contains("comments_total")
                 .contains("notifications_email_sent_total")
                 .contains("notifications_email_failures_total")
+                .contains("notifications_email_deduplicated_total")
+                .contains("outbox_kafka_published_total")
+                .contains("outbox_kafka_publish_errors_total")
+                .contains("outbox_kafka_dlt_total")
+                .contains("outbox_kafka_health")
                 .contains("sweep_deleted_total");
     }
 

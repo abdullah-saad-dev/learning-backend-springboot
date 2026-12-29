@@ -4,6 +4,7 @@ import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.outbox.OutboxEvent;
+import com.example.demo.outbox.OutboxEventCreatedEvent;
 import com.example.demo.outbox.OutboxEventRepository;
 import com.example.demo.outbox.OutboxStatus;
 import com.example.demo.project.Project;
@@ -11,6 +12,7 @@ import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.enums.ProjectRole;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,17 +47,20 @@ public class NotificationEventListener {
     private final UserRepository userRepository;
     private final ProjectRepository projectRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
 
     public NotificationEventListener(
             UserRepository userRepository,
             ProjectRepository projectRepository,
             OutboxEventRepository outboxEventRepository,
+            ApplicationEventPublisher eventPublisher,
             Clock clock
     ) {
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
         this.outboxEventRepository = outboxEventRepository;
+        this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
 
@@ -223,7 +228,7 @@ public class NotificationEventListener {
         payload.put("body", body);
         payload.put("notificationType", notificationType);
 
-        outboxEventRepository.save(OutboxEvent.builder()
+        OutboxEvent saved = outboxEventRepository.save(OutboxEvent.builder()
                 .aggregateType(aggregateType != null ? aggregateType : "UNKNOWN")
                 .aggregateId(aggregateId)
                 .eventType(EMAIL_EVENT_TYPE)
@@ -234,6 +239,7 @@ public class NotificationEventListener {
                 .requestId(MDC.get("requestId"))
                 .createdAt(now)
                 .build());
+        eventPublisher.publishEvent(new OutboxEventCreatedEvent(saved.getId()));
 
         log.atDebug()
                 .setMessage("notification email enqueued in outbox")

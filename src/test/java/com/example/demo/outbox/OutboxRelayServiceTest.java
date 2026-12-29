@@ -9,6 +9,8 @@ import com.example.demo.auth.service.SweepingService;
 import com.example.demo.notifications.entity.Notification;
 import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.repository.NotificationRepository;
+import com.example.demo.outbox.port.OutboxEmailMessage;
+import com.example.demo.outbox.port.OutboxMessagePublisher;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,10 +20,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.MailSendException;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -51,6 +49,8 @@ class OutboxRelayServiceTest {
     @Autowired
     private OutboxEventRepository outboxEventRepository;
     @Autowired
+    private ProcessedOutboxEventRepository processedOutboxEventRepository;
+    @Autowired
     private RefreshTokenRepository refreshTokenRepository;
     @Autowired
     private EmailVerificationOtpRepository otpRepository;
@@ -68,44 +68,46 @@ class OutboxRelayServiceTest {
 
     private MutableClock clock;
     private SimpleMeterRegistry meterRegistry;
-    private List<SimpleMailMessage> sentMessages;
-    private RuntimeException nextMailError;
+    private OutboxMetrics outboxMetrics;
+    private List<OutboxEmailMessage> publishedMessages;
+    private RuntimeException nextPublishError;
     private OutboxRelayService relay;
 
     @BeforeEach
     void setUp() {
-        jdbc.execute("truncate table outbox_events, notifications, audit_logs, refresh_tokens, email_verification_otps, users cascade");
+        jdbc.execute("truncate table processed_outbox_events, outbox_events, notifications, audit_logs, refresh_tokens, email_verification_otps, users cascade");
         clock = new MutableClock(START_TIME);
         meterRegistry = new SimpleMeterRegistry();
-        sentMessages = new ArrayList<>();
-        nextMailError = null;
+        outboxMetrics = new OutboxMetrics(meterRegistry);
+        publishedMessages = new ArrayList<>();
+        nextPublishError = null;
         relay = newRelay(Runnable::run);
     }
 
     @Test
-    void happyPathMarksEventSentAndSendsEmailOnce() {
+    void happyPathPublishesViaPortAndMarksEventSent() {
         OutboxEvent saved = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
 
         int claimed = relay.pollAndDispatch();
 
         assertThat(claimed).isEqualTo(1);
-        assertThat(sentMessages).hasSize(1);
-        assertThat(sentMessages.getFirst().getTo()).containsExactly("alice@example.com");
-        assertThat(sentMessages.getFirst().getFrom()).isEqualTo("no-reply@managable.local");
-        assertThat(sentMessages.getFirst().getSubject()).isEqualTo("Task assigned");
+        assertThat(publishedMessages).hasSize(1);
+        OutboxEmailMessage msg = publishedMessages.getFirst();
+        assertThat(msg.eventId()).isEqualTo(saved.getId());
+        assertThat(msg.to()).isEqualTo("alice@example.com");
+        assertThat(msg.subject()).isEqualTo("Task assigned");
 
         OutboxEvent updated = outboxEventRepository.findById(saved.getId()).orElseThrow();
         assertThat(updated.getStatus()).isEqualTo(OutboxStatus.SENT);
         assertThat(updated.getProcessedAt()).isEqualTo(START_TIME);
         assertThat(updated.getLastError()).isNull();
-        assertThat(meterRegistry.get("notifications.email.sent").counter().count()).isEqualTo(1.0);
         assertThat(meterRegistry.get("notifications.email.failures").counter().count()).isZero();
     }
 
     @Test
-    void transientFailuresBackoffAndEventuallyMarkFailed() {
+    void transientPublishFailuresBackoffAndEventuallyMarkFailed() {
         OutboxEvent saved = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
-        nextMailError = new MailSendException("SMTP temporarily unavailable");
+        nextPublishError = new IllegalStateException("Kafka temporarily unavailable");
 
         // Attempt 1 fails -> backoff +30s
         relay.pollAndDispatch();
@@ -113,7 +115,7 @@ class OutboxRelayServiceTest {
         assertThat(after1.getStatus()).isEqualTo(OutboxStatus.PENDING);
         assertThat(after1.getAttempts()).isEqualTo(1);
         assertThat(after1.getNextAttemptAt()).isEqualTo(START_TIME.plusSeconds(30));
-        assertThat(after1.getLastError()).contains("MailSendException");
+        assertThat(after1.getLastError()).contains("IllegalStateException");
         assertThat(after1.getProcessedAt()).isNull();
 
         // Too early: should not be claimed yet
@@ -147,7 +149,7 @@ class OutboxRelayServiceTest {
         assertThat(finalState.getStatus()).isEqualTo(OutboxStatus.FAILED);
         assertThat(finalState.getAttempts()).isEqualTo(6);
         assertThat(finalState.getProcessedAt()).isEqualTo(clock.instant());
-        assertThat(finalState.getLastError()).contains("SMTP temporarily unavailable");
+        assertThat(finalState.getLastError()).contains("Kafka temporarily unavailable");
 
         // No longer claimed
         clock.set(clock.instant().plus(Duration.ofHours(5)));
@@ -185,32 +187,24 @@ class OutboxRelayServiceTest {
         assertThat(reloaded.getStatus()).isEqualTo(OutboxStatus.PENDING);
         assertThat(reloaded.getAttempts()).isZero();
         assertThat(reloaded.getNextAttemptAt()).isEqualTo(START_TIME);
-        assertThat(sentMessages).isEmpty();
+        assertThat(publishedMessages).isEmpty();
         assertThat(meterRegistry.get("notifications.email.pool.rejected").counter().count()).isEqualTo(1.0);
     }
 
     @Test
-    void sweepingServicePurgesSentAfter24hAndFailedAfter7d() {
+    void sweepingServicePurgesSentAfter24hFailedAfter7dAndProcessedAfter7d() {
         OutboxEvent oldSent = insertEvent(OutboxStatus.SENT, 0, START_TIME, START_TIME.minus(Duration.ofHours(25)));
         OutboxEvent freshSent = insertEvent(OutboxStatus.SENT, 0, START_TIME, START_TIME.minus(Duration.ofHours(12)));
         OutboxEvent oldFailed = insertEvent(OutboxStatus.FAILED, 6, START_TIME, START_TIME.minus(Duration.ofDays(8)));
         OutboxEvent recentFailed = insertEvent(OutboxStatus.FAILED, 6, START_TIME, START_TIME.minus(Duration.ofDays(3)));
         OutboxEvent pending = insertEvent(OutboxStatus.PENDING, 0, START_TIME, null);
 
-        SweepingService sweepingService = new SweepingService(
-                refreshTokenRepository,
-                otpRepository,
-                outboxEventRepository,
-                notificationRepository,
-                auditLogRepository,
-                jdbc,
-                clock,
-                meterRegistry,
-                Duration.ofHours(24),
-                Duration.ofDays(7),
-                Duration.ofDays(90),
-                Duration.ofDays(180)
-        );
+        UUID oldProcessedId = UUID.randomUUID();
+        UUID recentProcessedId = UUID.randomUUID();
+        processedOutboxEventRepository.saveAndFlush(new ProcessedOutboxEvent(oldProcessedId, START_TIME.minus(Duration.ofDays(8))));
+        processedOutboxEventRepository.saveAndFlush(new ProcessedOutboxEvent(recentProcessedId, START_TIME.minus(Duration.ofDays(2))));
+
+        SweepingService sweepingService = newSweepingService();
         transactionTemplate.executeWithoutResult(status -> sweepingService.sweep());
 
         assertThat(outboxEventRepository.findById(oldSent.getId())).isEmpty();
@@ -218,8 +212,11 @@ class OutboxRelayServiceTest {
         assertThat(outboxEventRepository.findById(freshSent.getId())).isPresent();
         assertThat(outboxEventRepository.findById(recentFailed.getId())).isPresent();
         assertThat(outboxEventRepository.findById(pending.getId())).isPresent();
+        assertThat(processedOutboxEventRepository.findById(oldProcessedId)).isEmpty();
+        assertThat(processedOutboxEventRepository.findById(recentProcessedId)).isPresent();
         assertThat(meterRegistry.get("sweep.deleted").tag("target", "outbox_sent").counter().count()).isEqualTo(1.0);
         assertThat(meterRegistry.get("sweep.deleted").tag("target", "outbox_failed").counter().count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("sweep.deleted").tag("target", "processed_outbox").counter().count()).isEqualTo(1.0);
     }
 
     @Test
@@ -241,20 +238,7 @@ class OutboxRelayServiceTest {
         AuditLog oldAudit = insertAuditLog(START_TIME.minus(Duration.ofDays(181)));
         AuditLog recentAudit = insertAuditLog(START_TIME.minus(Duration.ofDays(60)));
 
-        SweepingService sweepingService = new SweepingService(
-                refreshTokenRepository,
-                otpRepository,
-                outboxEventRepository,
-                notificationRepository,
-                auditLogRepository,
-                jdbc,
-                clock,
-                meterRegistry,
-                Duration.ofHours(24),
-                Duration.ofDays(7),
-                Duration.ofDays(90),
-                Duration.ofDays(180)
-        );
+        SweepingService sweepingService = newSweepingService();
         transactionTemplate.executeWithoutResult(status -> sweepingService.sweep());
 
         assertThat(notificationRepository.findById(oldArchived.getId())).isEmpty();
@@ -289,24 +273,39 @@ class OutboxRelayServiceTest {
         assertThat(workerRequestId.get()).isEqualTo("req-mdc-42");
     }
 
+    private SweepingService newSweepingService() {
+        return new SweepingService(
+                refreshTokenRepository,
+                otpRepository,
+                outboxEventRepository,
+                processedOutboxEventRepository,
+                notificationRepository,
+                auditLogRepository,
+                jdbc,
+                clock,
+                meterRegistry,
+                Duration.ofHours(24),
+                Duration.ofDays(7),
+                Duration.ofDays(7),
+                Duration.ofDays(90),
+                Duration.ofDays(180)
+        );
+    }
+
     private OutboxRelayService newRelay(Executor executor) {
-        JavaMailSender fakeSender = new JavaMailSenderImpl() {
-            @Override
-            public void send(SimpleMailMessage simpleMessage) {
-                if (nextMailError != null) {
-                    throw nextMailError;
-                }
-                sentMessages.add(simpleMessage);
+        OutboxMessagePublisher fakePublisher = message -> {
+            if (nextPublishError != null) {
+                throw nextPublishError;
             }
+            publishedMessages.add(message);
         };
         return new OutboxRelayService(
                 outboxEventRepository,
-                fakeSender,
+                fakePublisher,
                 transactionTemplate,
                 executor,
                 clock,
-                meterRegistry,
-                "no-reply@managable.local",
+                outboxMetrics,
                 true,
                 20,
                 6,
