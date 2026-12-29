@@ -270,6 +270,24 @@ public class LocalSseEmitterStore implements SseLocalDelivery {
         return null;
     }
 
+    public List<String> closeUser(UUID userId) {
+        CopyOnWriteArrayList<EmitterEntry> list = emittersByUser.remove(userId);
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        List<String> closedIds = new ArrayList<>(list.size());
+        for (EmitterEntry entry : list) {
+            emittersByConnectionId.remove(entry.connectionId());
+            closedIds.add(entry.connectionId());
+            try {
+                entry.emitter().complete();
+            } catch (IllegalStateException ignored) {
+                // Already completed
+            }
+        }
+        return closedIds;
+    }
+
     public int activeConnectionCount(UUID userId) {
         CopyOnWriteArrayList<EmitterEntry> list = emittersByUser.get(userId);
         return list != null ? list.size() : 0;

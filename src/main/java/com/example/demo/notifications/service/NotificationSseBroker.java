@@ -1,5 +1,6 @@
 package com.example.demo.notifications.service;
 
+import com.example.demo.auth.events.UserAccountDeletedEvent;
 import com.example.demo.notifications.dto.NotificationReplayResult;
 import com.example.demo.notifications.events.NotificationPushEvent;
 import com.example.demo.notifications.events.SseEvictionMessage;
@@ -187,6 +188,25 @@ public class NotificationSseBroker {
         String connectionId = localStore.removeByEmitter(userId, emitter);
         if (connectionId != null) {
             unregisterSafely(userId, connectionId);
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onUserAccountDeleted(UserAccountDeletedEvent event) {
+        UUID userId = event.userId();
+        List<String> closedIds = localStore.closeUser(userId);
+        if (closedIds.isEmpty()) {
+            return;
+        }
+        try {
+            connectionRegistry.unregisterAll(Map.of(userId, closedIds));
+        } catch (RuntimeException ex) {
+            metrics.recordRedisRegistryError();
+            log.atWarn()
+                    .setMessage("Failed to unregister SSE connections for deleted user")
+                    .addKeyValue("userId", userId)
+                    .setCause(ex)
+                    .log();
         }
     }
 

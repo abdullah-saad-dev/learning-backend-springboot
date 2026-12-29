@@ -132,6 +132,33 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
     int delete(@Param("projectId") UUID projectId, @Param("expectedVersion") long expectedVersion);
 
     @Query(value = """
+        SELECT p.name
+        FROM projects p
+        WHERE EXISTS (
+            SELECT 1 FROM projects_users pu
+            WHERE pu.project_id = p.id
+              AND pu.user_id = :userId
+              AND pu.role = 'MANAGER'
+        )
+        AND (SELECT COUNT(*) FROM projects_users pu WHERE pu.project_id = p.id AND pu.role = 'MANAGER') = 1
+        AND (SELECT COUNT(*) FROM projects_users pu WHERE pu.project_id = p.id) > 1
+        ORDER BY p.name ASC
+    """, nativeQuery = true)
+    List<String> findSharedSoleManagerProjectNames(@Param("userId") UUID userId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+        DELETE FROM projects p
+        WHERE EXISTS (
+            SELECT 1 FROM projects_users pu
+            WHERE pu.project_id = p.id
+              AND pu.user_id = :userId
+        )
+        AND (SELECT COUNT(*) FROM projects_users pu WHERE pu.project_id = p.id) = 1
+    """, nativeQuery = true)
+    int deleteSoloProjectsForUser(@Param("userId") UUID userId);
+
+    @Query(value = """
         UPDATE projects
            SET next_task_number = next_task_number + 1
          WHERE id = :projectId
