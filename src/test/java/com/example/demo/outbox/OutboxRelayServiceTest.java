@@ -4,7 +4,6 @@ import com.example.demo.PostgresTestContainer;
 import com.example.demo.audit.AuditLog;
 import com.example.demo.audit.AuditLogPartitionManager;
 import com.example.demo.audit.AuditLogRepository;
-import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.RefreshTokenRepository;
 import com.example.demo.auth.service.SweepingService;
 import com.example.demo.notifications.entity.Notification;
@@ -54,8 +53,6 @@ class OutboxRelayServiceTest {
     @Autowired
     private RefreshTokenRepository refreshTokenRepository;
     @Autowired
-    private EmailVerificationOtpRepository otpRepository;
-    @Autowired
     private NotificationRepository notificationRepository;
     @Autowired
     private AuditLogRepository auditLogRepository;
@@ -78,7 +75,7 @@ class OutboxRelayServiceTest {
 
     @BeforeEach
     void setUp() {
-        jdbc.execute("truncate table processed_outbox_events, outbox_events, notifications, audit_logs, refresh_tokens, email_verification_otps, users cascade");
+        jdbc.execute("truncate table processed_outbox_events, outbox_events, notifications, audit_logs, refresh_tokens, users cascade");
         clock = new MutableClock(START_TIME);
         meterRegistry = new SimpleMeterRegistry();
         outboxMetrics = new OutboxMetrics(meterRegistry);
@@ -279,7 +276,6 @@ class OutboxRelayServiceTest {
     private SweepingService newSweepingService() {
         return new SweepingService(
                 refreshTokenRepository,
-                otpRepository,
                 outboxEventRepository,
                 processedOutboxEventRepository,
                 notificationRepository,

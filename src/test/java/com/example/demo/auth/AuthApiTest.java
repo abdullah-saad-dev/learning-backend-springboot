@@ -4,10 +4,11 @@ import com.example.demo.MockMvcSecurity;
 import com.example.demo.PostgresTestContainer;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.enums.Role;
-import com.example.demo.auth.repository.EmailVerificationOtpRepository;
+import com.example.demo.auth.otp.OtpMetrics;
+import com.example.demo.auth.otp.port.OtpRecord;
+import com.example.demo.auth.otp.port.OtpStore;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.auth.service.MailVerificationService;
-import com.example.demo.auth.service.SweepingService;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,11 +54,9 @@ class AuthApiTest {
     @Autowired
     private UserRepository users;
     @Autowired
-    private EmailVerificationOtpRepository otpRepository;
+    private OtpStore otpStore;
     @Autowired
     private MailVerificationService mailVerificationService;
-    @Autowired
-    private SweepingService sweepingService;
     @Autowired
     private PasswordEncoder passwordEncoder;
     @Autowired
@@ -71,7 +70,10 @@ class AuthApiTest {
     void seedUsers() {
         // CASCADE because refresh_tokens has an FK to users; a bare TRUNCATE is refused
         // outright rather than cascading by default.
-        jdbc.execute("truncate table email_verification_otps, users cascade");
+        jdbc.execute("truncate table users cascade");
+        for (String e : new String[]{ACTIVE_EMAIL, DISABLED_EMAIL, "verified@example.com", "pending@example.com", "recipient@example.com", "mixed@example.com", "taken@example.com", "newbie@example.com"}) {
+            otpStore.deleteByEmail(e);
+        }
         activeUserId = users.save(user(ACTIVE_EMAIL, true)).getId();
         users.save(user(DISABLED_EMAIL, false));
     }
@@ -186,13 +188,32 @@ class AuthApiTest {
 
         io.micrometer.core.instrument.simple.SimpleMeterRegistry meterRegistry =
                 new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        // Pure in-memory OtpStore adapter proves DIP/OCP pluggability without Redis or DB.
+        java.util.Map<String, OtpRecord> inMemory = new java.util.HashMap<>();
+        OtpStore inMemoryOtpStore = new OtpStore() {
+            @Override
+            public void save(String email, OtpRecord record, java.time.Duration ttl) {
+                inMemory.put(email, record);
+            }
+
+            @Override
+            public java.util.Optional<OtpRecord> findByEmail(String email) {
+                return java.util.Optional.ofNullable(inMemory.get(email));
+            }
+
+            @Override
+            public void deleteByEmail(String email) {
+                inMemory.remove(email);
+            }
+        };
         MailVerificationService smtpService = new MailVerificationService(
-                otpRepository,
+                inMemoryOtpStore,
                 users,
                 fakeSender,
                 java.time.Clock.systemUTC(),
-                meterRegistry,
+                new OtpMetrics(meterRegistry),
                 java.time.Duration.ofMinutes(5),
+                5,
                 "no-reply@managable.app"
         );
 
@@ -204,30 +225,7 @@ class AuthApiTest {
         assertThat(captured.get().getSubject()).isEqualTo("Your Managable verification code");
         assertThat(captured.get().getText()).contains(generatedOtp);
         assertThat(meterRegistry.get("auth.otp.sent").counter().count()).isEqualTo(1.0);
-    }
-
-    @Test
-    void sweepingJobPurgesExpiredUnconsumedOtps() {
-        var now = java.time.Instant.now();
-        otpRepository.saveAndFlush(com.example.demo.auth.entity.EmailVerificationOtp.builder()
-                .email("stale@example.com")
-                .otpHash("0".repeat(64))
-                .expiresAt(now.minusSeconds(60))
-                .verified(false)
-                .createdAt(now.minusSeconds(360))
-                .build());
-        otpRepository.saveAndFlush(com.example.demo.auth.entity.EmailVerificationOtp.builder()
-                .email("fresh@example.com")
-                .otpHash("1".repeat(64))
-                .expiresAt(now.plusSeconds(300))
-                .verified(false)
-                .createdAt(now)
-                .build());
-
-        sweepingService.sweep();
-
-        assertThat(otpRepository.findByEmail("stale@example.com")).isEmpty();
-        assertThat(otpRepository.findByEmail("fresh@example.com")).isPresent();
+        assertThat(inMemory).containsKey("recipient@example.com");
     }
 
     @Test

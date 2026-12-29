@@ -12,7 +12,6 @@ import com.example.demo.auth.events.UserAccountDeletedEvent;
 import com.example.demo.auth.events.UserAccountDeletingEvent;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidPasswordException;
-import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
 
@@ -43,7 +42,6 @@ public class AuthService {
     private final AppSecurityContext securityContext;
     private final MailVerificationService mailVerificationService;
     private final AccessTokenRevocationStore revocationStore;
-    private final EmailVerificationOtpRepository emailVerificationOtpRepository;
     private final ApplicationEventPublisher eventPublisher;
 
     public AuthService(UserRepository userRepository,
@@ -54,7 +52,6 @@ public class AuthService {
                        AppSecurityContext securityContext,
                        MailVerificationService mailVerificationService,
                        AccessTokenRevocationStore revocationStore,
-                       EmailVerificationOtpRepository emailVerificationOtpRepository,
                        ApplicationEventPublisher eventPublisher) {
         this.userRepository = userRepository;
         this.jwtService = jwtService;
@@ -65,7 +62,6 @@ public class AuthService {
         this.securityContext = securityContext;
         this.mailVerificationService = mailVerificationService;
         this.revocationStore = revocationStore;
-        this.emailVerificationOtpRepository = emailVerificationOtpRepository;
         this.eventPublisher = eventPublisher;
     }
 
@@ -112,7 +108,6 @@ public class AuthService {
     /**
      * Generates and dispatches a 6-digit signup verification OTP to the given email address.
      */
-    @Transactional
     public String sendSignupOtp(String email) {
         return mailVerificationService.sendOtp(email);
     }
@@ -120,7 +115,6 @@ public class AuthService {
     /**
      * Verifies a 6-digit signup OTP for the given email address.
      */
-    @Transactional
     public void verifySignupOtp(String email, String otp) {
         mailVerificationService.verifyOtp(email, otp);
     }
@@ -134,11 +128,12 @@ public class AuthService {
     }
 
     /**
-     * Verifies and consumes any pending signup OTP, hashes the user's password, and persists the new account.
+     * Verifies any pending signup OTP, hashes the user's password, persists the new account,
+     * and consumes the OTP best-effort after persistence succeeds.
      */
     @Transactional
     public void signup(String email, String password, String username, String otp) {
-        mailVerificationService.verifyAndConsumeOnSignup(email, otp);
+        boolean hasOtp = mailVerificationService.verifyForSignup(email, otp);
         try {
             User user = User.builder()
                     .email(email)
@@ -156,6 +151,9 @@ public class AuthService {
                     .log();
         } catch (DataIntegrityViolationException e) {
             throw new DuplicateEmailsException("this email is already registered", email);
+        }
+        if (hasOtp) {
+            mailVerificationService.consumeOtpQuietly(email);
         }
     }
 
@@ -210,7 +208,6 @@ public class AuthService {
         String avatarUrl = user.getAvatarUrl();
 
         eventPublisher.publishEvent(new UserAccountDeletingEvent(userId, email));
-        emailVerificationOtpRepository.deleteByEmail(email);
         userRepository.deleteById(userId);
         userRepository.flush();
 

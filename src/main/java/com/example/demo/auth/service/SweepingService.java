@@ -2,7 +2,6 @@ package com.example.demo.auth.service;
 
 import com.example.demo.audit.AuditLogPartitionManager;
 import com.example.demo.audit.AuditLogRepository;
-import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.RefreshTokenRepository;
 import com.example.demo.notifications.repository.NotificationRepository;
 import com.example.demo.outbox.OutboxEventRepository;
@@ -22,9 +21,9 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Daily background maintenance service that purges expired credentials (refresh tokens and
- * unconsumed email verification OTPs), old processed {@code outbox_events} rows, aged archived
- * {@code notifications}, and aged {@code audit_logs} from PostgreSQL.
+ * Daily background maintenance service that purges expired credentials (refresh tokens),
+ * old processed {@code outbox_events} rows, aged archived {@code notifications}, and aged
+ * {@code audit_logs} (with monthly range partition rollover/drop) from PostgreSQL.
  */
 @Slf4j
 @Service
@@ -33,7 +32,6 @@ public class SweepingService {
     private static final long SWEEP_ADVISORY_LOCK_KEY = 424242L;
 
     private final RefreshTokenRepository refreshTokenRepository;
-    private final EmailVerificationOtpRepository otpRepository;
     private final OutboxEventRepository outboxEventRepository;
     private final ProcessedOutboxEventRepository processedOutboxEventRepository;
     private final NotificationRepository notificationRepository;
@@ -47,7 +45,6 @@ public class SweepingService {
     private final Duration archivedNotificationsRetention;
     private final Duration auditLogsRetention;
     private final Counter deletedRefreshTokensCounter;
-    private final Counter deletedOtpsCounter;
     private final Counter deletedOutboxSentCounter;
     private final Counter deletedOutboxFailedCounter;
     private final Counter deletedProcessedOutboxCounter;
@@ -55,7 +52,6 @@ public class SweepingService {
     private final Counter deletedAuditLogsCounter;
 
     public SweepingService(RefreshTokenRepository refreshTokenRepository,
-                           EmailVerificationOtpRepository otpRepository,
                            OutboxEventRepository outboxEventRepository,
                            ProcessedOutboxEventRepository processedOutboxEventRepository,
                            NotificationRepository notificationRepository,
@@ -70,7 +66,6 @@ public class SweepingService {
                            @Value("${app.retention.archived-notifications:90d}") Duration archivedNotificationsRetention,
                            @Value("${app.retention.audit-logs:180d}") Duration auditLogsRetention) {
         this.refreshTokenRepository = refreshTokenRepository;
-        this.otpRepository = otpRepository;
         this.outboxEventRepository = outboxEventRepository;
         this.processedOutboxEventRepository = processedOutboxEventRepository;
         this.notificationRepository = notificationRepository;
@@ -84,7 +79,6 @@ public class SweepingService {
         this.archivedNotificationsRetention = archivedNotificationsRetention;
         this.auditLogsRetention = auditLogsRetention;
         this.deletedRefreshTokensCounter = sweepCounter(meterRegistry, "refresh_tokens");
-        this.deletedOtpsCounter = sweepCounter(meterRegistry, "otps");
         this.deletedOutboxSentCounter = sweepCounter(meterRegistry, "outbox_sent");
         this.deletedOutboxFailedCounter = sweepCounter(meterRegistry, "outbox_failed");
         this.deletedProcessedOutboxCounter = sweepCounter(meterRegistry, "processed_outbox");
@@ -121,7 +115,6 @@ public class SweepingService {
         }
         Instant now = clock.instant();
         int deletedTokens = refreshTokenRepository.deleteByAbsoluteExpiresAtBefore(now);
-        int deletedOtps = otpRepository.deleteByExpiresAtBefore(now);
         int deletedSentOutbox = outboxEventRepository.deleteByStatusAndProcessedAtBefore(
                 OutboxStatus.SENT, now.minus(sentRetention));
         int deletedFailedOutbox = outboxEventRepository.deleteByStatusAndProcessedAtBefore(
@@ -136,9 +129,6 @@ public class SweepingService {
         int deletedAuditLogs = auditLogRepository.deleteCreatedBefore(auditCutoff);
         if (deletedTokens > 0) {
             deletedRefreshTokensCounter.increment(deletedTokens);
-        }
-        if (deletedOtps > 0) {
-            deletedOtpsCounter.increment(deletedOtps);
         }
         if (deletedSentOutbox > 0) {
             deletedOutboxSentCounter.increment(deletedSentOutbox);
@@ -158,7 +148,6 @@ public class SweepingService {
         log.atInfo()
                 .setMessage("swept expired credentials, processed outbox events, and aged records")
                 .addKeyValue("deletedRefreshTokens", deletedTokens)
-                .addKeyValue("deletedOtps", deletedOtps)
                 .addKeyValue("deletedSentOutboxEvents", deletedSentOutbox)
                 .addKeyValue("deletedFailedOutboxEvents", deletedFailedOutbox)
                 .addKeyValue("deletedProcessedOutboxEvents", deletedProcessedOutbox)

@@ -74,7 +74,7 @@ class AccountDeletionIntegrationTest {
     @BeforeEach
     void setUp() {
         sseBroker.closeAll();
-        jdbc.execute("truncate table email_verification_otps, outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
+        jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         leavingId = users.save(User.builder()
                 .username("leaving")
                 .email(EMAIL)
