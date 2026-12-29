@@ -387,6 +387,71 @@
   to { transform: scaleX(0); }
 }
 
+/* profile view-first readonly bio & permanent account deletion modal */
+.profile-bio-readonly {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--txt);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  min-height: 52px;
+}
+.profile-bio-readonly.empty {
+  color: var(--txt-mute);
+  font-style: italic;
+}
+
+.delete-account-sheet {
+  max-width: 520px;
+  border-color: rgba(220, 38, 38, 0.55);
+  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.78);
+}
+.delete-account-head {
+  padding: 24px 26px 18px;
+}
+.delete-account-head h2 {
+  font-size: 20px;
+  color: #fca5a5;
+  margin-bottom: 10px;
+}
+.delete-account-head p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--txt-dim);
+}
+.delete-account-body {
+  padding: 20px 26px;
+}
+.delete-account-foot {
+  padding: 16px 26px;
+  gap: 12px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.btn-danger-solid {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+  padding: 11px 22px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background .14s var(--ease), border-color .14s var(--ease), opacity .14s var(--ease);
+}
+.btn-danger-solid:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #991b1b;
+}
+.btn-danger-solid:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* prototype ribbon */
 .ribbon {
   position: fixed;

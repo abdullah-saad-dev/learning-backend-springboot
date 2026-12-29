@@ -843,18 +843,11 @@ export default function App() {
 
   handleOpenNotificationRef.current = handleOpenNotification;
 
-  async function doLogout(scope) {
-    setConfirmScope(null);
+  function resetClientSession() {
     clearPendingTimers();
     pendingDeleteRef.current = null;
     setPendingDelete(null);
     setStickyTaskIds(new Set());
-    try {
-      await (scope === 'all' ? api.logoutEverywhere() : api.logout());
-    } catch {
-      notify('Could not sign out completely.');
-      return;
-    }
     setMe(null);
     setMode('login');
     setProjects([]);
@@ -872,6 +865,21 @@ export default function App() {
     setNotifLoadingMore(false);
     setSelectedId(null);
     setView({ type: 'mine' });
+  }
+
+  async function doLogout(scope) {
+    setConfirmScope(null);
+    clearPendingTimers();
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    setStickyTaskIds(new Set());
+    try {
+      await (scope === 'all' ? api.logoutEverywhere() : api.logout());
+    } catch {
+      notify('Could not sign out completely.');
+      return;
+    }
+    resetClientSession();
   }
 
   if (booting) {
@@ -1185,6 +1193,11 @@ export default function App() {
             setMe(updatedMe);
             setProfileOpen(false);
             notify('Profile updated.');
+          }}
+          onDeleted={() => {
+            setProfileOpen(false);
+            resetClientSession();
+            notify('Your account has been permanently deleted.');
           }}
         />
       )}

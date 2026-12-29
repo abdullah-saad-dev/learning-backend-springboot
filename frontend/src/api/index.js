@@ -103,6 +103,21 @@ export async function deleteAvatar() {
   });
 }
 
+/** REAL — DELETE /auth/me → 204, verifies password and permanently deletes the user account. */
+export async function deleteAccount(password) {
+  if (!USE_LIVE_API) {
+    await wait(350);
+    setAccessToken(null);
+    return null;
+  }
+  await http('/auth/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ password })
+  });
+  setAccessToken(null);
+  return null;
+}
+
 /**
  * REAL — POST /auth/logout → 204
  * Revokes the family behind the refresh cookie and clears it. Needs only the
