@@ -2,6 +2,7 @@ package com.example.demo.outbox;
 
 import com.example.demo.PostgresTestContainer;
 import com.example.demo.audit.AuditLog;
+import com.example.demo.audit.AuditLogPartitionManager;
 import com.example.demo.audit.AuditLogRepository;
 import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.RefreshTokenRepository;
@@ -58,6 +59,8 @@ class OutboxRelayServiceTest {
     private NotificationRepository notificationRepository;
     @Autowired
     private AuditLogRepository auditLogRepository;
+    @Autowired
+    private AuditLogPartitionManager auditLogPartitionManager;
     @Autowired
     private TransactionTemplate transactionTemplate;
     @Autowired
@@ -281,6 +284,7 @@ class OutboxRelayServiceTest {
                 processedOutboxEventRepository,
                 notificationRepository,
                 auditLogRepository,
+                auditLogPartitionManager,
                 jdbc,
                 clock,
                 meterRegistry,

@@ -351,6 +351,9 @@ class ObservabilityApiTest {
                 .contains("outbox_kafka_publish_errors_total")
                 .contains("outbox_kafka_dlt_total")
                 .contains("outbox_kafka_health")
+                .contains("audit_partitions_active")
+                .contains("audit_partitions_total")
+                .contains("audit_partitions_dropped_total")
                 .contains("sweep_deleted_total");
     }
 

@@ -1,5 +1,6 @@
 package com.example.demo.auth.service;
 
+import com.example.demo.audit.AuditLogPartitionManager;
 import com.example.demo.audit.AuditLogRepository;
 import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.RefreshTokenRepository;
@@ -37,6 +38,7 @@ public class SweepingService {
     private final ProcessedOutboxEventRepository processedOutboxEventRepository;
     private final NotificationRepository notificationRepository;
     private final AuditLogRepository auditLogRepository;
+    private final AuditLogPartitionManager auditLogPartitionManager;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
     private final Duration sentRetention;
@@ -58,6 +60,7 @@ public class SweepingService {
                            ProcessedOutboxEventRepository processedOutboxEventRepository,
                            NotificationRepository notificationRepository,
                            AuditLogRepository auditLogRepository,
+                           AuditLogPartitionManager auditLogPartitionManager,
                            JdbcTemplate jdbcTemplate,
                            Clock clock,
                            MeterRegistry meterRegistry,
@@ -72,6 +75,7 @@ public class SweepingService {
         this.processedOutboxEventRepository = processedOutboxEventRepository;
         this.notificationRepository = notificationRepository;
         this.auditLogRepository = auditLogRepository;
+        this.auditLogPartitionManager = auditLogPartitionManager;
         this.jdbcTemplate = jdbcTemplate;
         this.clock = clock;
         this.sentRetention = sentRetention;
@@ -126,8 +130,10 @@ public class SweepingService {
                 now.minus(processedOutboxRetention));
         int deletedArchivedNotifications = notificationRepository.deleteArchivedBefore(
                 now.minus(archivedNotificationsRetention));
-        int deletedAuditLogs = auditLogRepository.deleteCreatedBefore(
-                now.minus(auditLogsRetention));
+        Instant auditCutoff = now.minus(auditLogsRetention);
+        int createdAuditPartitions = auditLogPartitionManager.ensureUpcomingPartitions(now);
+        int droppedAuditPartitions = auditLogPartitionManager.dropExpiredPartitions(auditCutoff);
+        int deletedAuditLogs = auditLogRepository.deleteCreatedBefore(auditCutoff);
         if (deletedTokens > 0) {
             deletedRefreshTokensCounter.increment(deletedTokens);
         }
@@ -157,6 +163,8 @@ public class SweepingService {
                 .addKeyValue("deletedFailedOutboxEvents", deletedFailedOutbox)
                 .addKeyValue("deletedProcessedOutboxEvents", deletedProcessedOutbox)
                 .addKeyValue("deletedArchivedNotifications", deletedArchivedNotifications)
+                .addKeyValue("createdAuditPartitions", createdAuditPartitions)
+                .addKeyValue("droppedAuditPartitions", droppedAuditPartitions)
                 .addKeyValue("deletedAuditLogs", deletedAuditLogs)
                 .log();
     }
