@@ -4,6 +4,7 @@ import com.example.demo.auth.exceptions.AccountDeletionConflictException;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidOtpException;
 import com.example.demo.auth.exceptions.InvalidPasswordException;
+import com.example.demo.auth.exceptions.OtpStorageUnavailableException;
 import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.project.exceptions.ProjectConflictException;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
@@ -96,6 +97,16 @@ public class ApiExceptionHandler {
                 .addKeyValue("error", ex.getMessage())
                 .log();
         return problem(HttpStatus.BAD_REQUEST, "Invalid verification code", ex.getMessage());
+    }
+
+    @ExceptionHandler(OtpStorageUnavailableException.class)
+    public ProblemDetail handle(OtpStorageUnavailableException ex) {
+        log.atWarn()
+                .setMessage("otp store unavailable")
+                .setCause(ex)
+                .log();
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Verification unavailable",
+                "Verification service is temporarily unavailable. Please try again shortly.");
     }
 
     @ExceptionHandler(InvalidPasswordException.class)
