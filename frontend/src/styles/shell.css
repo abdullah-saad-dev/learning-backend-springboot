@@ -981,6 +981,19 @@
   color: var(--txt-dim);
   margin-bottom: 10px;
 }
+.proj-desc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.proj-desc-head .proj-section-label { margin-bottom: 0; }
+.proj-desc-edit-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
 .proj-desc-editor {
   width: 100%;
   min-height: 110px;
@@ -997,7 +1010,23 @@
 }
 .proj-desc-editor:hover { border-color: var(--line); }
 .proj-desc-editor:focus { border-color: var(--line-hi); background: var(--panel); outline: none; }
-.proj-desc-readonly { margin: 0; font-size: 14px; line-height: 1.65; color: var(--txt-dim); }
+.proj-desc-editor.editing {
+  border-color: var(--line-hi);
+  background: var(--panel);
+  margin: 0;
+}
+.proj-desc-readonly {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--txt);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.proj-desc-readonly.empty {
+  color: var(--txt-mute);
+  font-style: italic;
+}
 
 /* Right Properties Sidebar (Project Overview) */
 .proj-sidebar {

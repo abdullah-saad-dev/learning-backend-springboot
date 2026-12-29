@@ -694,6 +694,7 @@ export default function App() {
         version: project.version
       });
       setProjects((all) => all.map((p) => (p.id === updated.id ? updated : p)));
+      return true;
     } catch (err) {
       setProjects((all) => all.map((p) => (p.id === project.id ? project : p)));
       if (err.conflict) {
@@ -702,6 +703,7 @@ export default function App() {
       } else {
         notify(err.detail || 'Could not update project.');
       }
+      return false;
     }
   }, [reloadData, notify]);
 

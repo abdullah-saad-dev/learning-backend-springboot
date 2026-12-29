@@ -8,7 +8,8 @@ import {
   UsersIcon,
   CalendarIcon,
   SlidersIcon,
-  ActivityIcon
+  ActivityIcon,
+  ComposeIcon
 } from '../Icon.jsx';
 import { fmtDate } from '../../lib/dates.js';
 import { isLead, roleClass, initials } from '../../lib/roles.js';
@@ -72,6 +73,7 @@ export default function ProjectOverview({
   const rCls = roleClass(project);
 
   const [description, setDescription] = useState(project.description || '');
+  const [editingDesc, setEditingDesc] = useState(false);
   const [activity, setActivity] = useState([]);
   const [activityCursor, setActivityCursor] = useState(null);
   const [activityHasMore, setActivityHasMore] = useState(false);
@@ -79,8 +81,14 @@ export default function ProjectOverview({
   const [savingDesc, setSavingDesc] = useState(false);
 
   useEffect(() => {
-    setDescription(project.description || '');
-  }, [project.id, project.description, project.version]);
+    setEditingDesc(false);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!editingDesc) {
+      setDescription(project.description || '');
+    }
+  }, [project.id, project.description, project.version, editingDesc]);
 
   useEffect(() => {
     if (project?.id && onEnsureMembers) {
@@ -138,11 +146,19 @@ export default function ProjectOverview({
 
   const descDirty = description !== (project.description || '');
 
+  function cancelDescriptionEdit() {
+    setDescription(project.description || '');
+    setEditingDesc(false);
+  }
+
   async function saveDescription() {
     if (!canManage || !descDirty) return;
     setSavingDesc(true);
     try {
-      await onQuickUpdate(project, { description: description.trim() });
+      const ok = await onQuickUpdate(project, { description: description.trim() });
+      if (ok !== false) {
+        setEditingDesc(false);
+      }
     } finally {
       setSavingDesc(false);
     }
@@ -333,43 +349,68 @@ export default function ProjectOverview({
 
           {/* Description */}
           <div className="proj-desc-section">
-            <div className="proj-section-label">Description</div>
-            {canManage ? (
+            <div className="proj-desc-head">
+              <div className="proj-section-label">Description</div>
+              {canManage && !editingDesc && (
+                <button
+                  type="button"
+                  className="btn-ghost-clean bordered proj-desc-edit-btn"
+                  onClick={() => {
+                    setDescription(project.description || '');
+                    setEditingDesc(true);
+                  }}
+                >
+                  <ComposeIcon size={12} />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
+            {canManage && editingDesc ? (
               <>
                 <textarea
-                  className="proj-desc-editor"
+                  className="proj-desc-editor editing"
                   value={description}
                   placeholder="Write a project description, goals, or scope…"
+                  autoFocus
                   onChange={(e) => setDescription(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !savingDesc) {
+                      e.preventDefault();
+                      cancelDescriptionEdit();
+                    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && descDirty && !savingDesc) {
+                      e.preventDefault();
+                      saveDescription();
+                    }
+                  }}
                 />
-                {descDirty && (
-                  <div className="doc-save-bar">
-                    <span className="muted-copy" style={{ fontSize: '12px' }}>Unsaved changes</span>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        className="btn-ghost-clean bordered"
-                        disabled={savingDesc}
-                        onClick={() => setDescription(project.description || '')}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-neutral"
-                        disabled={savingDesc}
-                        onClick={saveDescription}
-                      >
-                        {savingDesc ? 'Saving…' : 'Save'}
-                      </button>
-                    </div>
+                <div className="doc-save-bar">
+                  <span className="muted-copy" style={{ fontSize: '12px' }}>
+                    {descDirty ? 'Unsaved changes' : 'Editing description'}
+                  </span>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      className="btn-ghost-clean bordered"
+                      disabled={savingDesc}
+                      onClick={cancelDescriptionEdit}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-neutral"
+                      disabled={savingDesc || !descDirty}
+                      onClick={saveDescription}
+                    >
+                      {savingDesc ? 'Saving…' : 'Save'}
+                    </button>
                   </div>
-                )}
+                </div>
               </>
             ) : (
-              <p className="proj-desc-readonly">
+              <div className={`proj-desc-readonly${project.description ? '' : ' empty'}`}>
                 {project.description || 'No description added yet.'}
-              </p>
+              </div>
             )}
           </div>
         </div>
