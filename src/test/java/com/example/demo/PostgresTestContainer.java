@@ -12,6 +12,7 @@ import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -71,6 +72,16 @@ public class PostgresTestContainer {
             registry.add("app.storage.s3.secret-key", () -> "minioadmin");
             registry.add("app.storage.s3.bucket", () -> "managable-avatars-test");
         };
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    KafkaContainer kafka() {
+        return new KafkaContainer(DockerImageName.parse("apache/kafka-native:latest"));
+    }
+
+    @Bean
+    DynamicPropertyRegistrar kafkaProperties(KafkaContainer kafka) {
+        return registry -> registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
     }
 
     @Bean
