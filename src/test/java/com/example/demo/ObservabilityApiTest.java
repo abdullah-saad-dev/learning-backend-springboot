@@ -305,6 +305,8 @@ class ObservabilityApiTest {
                 .contains("auth_revocation_fail_open_total")
                 .contains("auth_revocation_errors_total")
                 .contains("auth_revocation_health")
+                .contains("auth_otp_sent_total")
+                .contains("auth_otp_send_failures_total")
                 .contains("ratelimit_requests_total")
                 .contains("ratelimit_errors_total")
                 .contains("ratelimit_health")

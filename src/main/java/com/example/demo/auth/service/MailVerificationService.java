@@ -5,6 +5,8 @@ import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidOtpException;
 import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.UserRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
@@ -39,12 +41,15 @@ public class MailVerificationService {
     private final SecureRandom secureRandom;
     private final Duration otpTtl;
     private final String mailFrom;
+    private final Counter otpSentCounter;
+    private final Counter otpSendFailuresCounter;
 
     public MailVerificationService(
             EmailVerificationOtpRepository otpRepository,
             UserRepository userRepository,
             JavaMailSender mailSender,
             Clock clock,
+            MeterRegistry meterRegistry,
             @Value("${app.otp.ttl:5m}") Duration otpTtl,
             @Value("${app.mail.from:no-reply@managable.local}") String mailFrom) {
         this.otpRepository = otpRepository;
@@ -54,6 +59,12 @@ public class MailVerificationService {
         this.otpTtl = otpTtl;
         this.mailFrom = mailFrom;
         this.secureRandom = new SecureRandom();
+        this.otpSentCounter = Counter.builder("auth.otp.sent")
+                .description("Synchronous signup OTP verification emails sent successfully")
+                .register(meterRegistry);
+        this.otpSendFailuresCounter = Counter.builder("auth.otp.send.failures")
+                .description("Synchronous signup OTP verification emails that failed SMTP delivery")
+                .register(meterRegistry);
     }
 
     /**
@@ -101,7 +112,13 @@ public class MailVerificationService {
                 This code expires in %d minutes.
                 If you did not request this code, you can safely ignore this email.
                 """.formatted(otp, otpTtl.toMinutes()));
-        mailSender.send(message);
+        try {
+            mailSender.send(message);
+            otpSentCounter.increment();
+        } catch (RuntimeException ex) {
+            otpSendFailuresCounter.increment();
+            throw ex;
+        }
 
         log.atInfo()
                 .setMessage("verification otp email sent")

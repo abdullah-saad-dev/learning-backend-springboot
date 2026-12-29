@@ -184,11 +184,14 @@ class AuthApiTest {
             }
         };
 
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meterRegistry =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         MailVerificationService smtpService = new MailVerificationService(
                 otpRepository,
                 users,
                 fakeSender,
                 java.time.Clock.systemUTC(),
+                meterRegistry,
                 java.time.Duration.ofMinutes(5),
                 "no-reply@managable.app"
         );
@@ -200,6 +203,7 @@ class AuthApiTest {
         assertThat(captured.get().getTo()).containsExactly("recipient@example.com");
         assertThat(captured.get().getSubject()).isEqualTo("Your Managable verification code");
         assertThat(captured.get().getText()).contains(generatedOtp);
+        assertThat(meterRegistry.get("auth.otp.sent").counter().count()).isEqualTo(1.0);
     }
 
     @Test
