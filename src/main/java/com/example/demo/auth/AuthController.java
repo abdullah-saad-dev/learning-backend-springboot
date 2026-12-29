@@ -1,5 +1,6 @@
 package com.example.demo.auth;
 
+import com.example.demo.auth.dto.DeleteAccountRequest;
 import com.example.demo.auth.dto.JwtDetails;
 import com.example.demo.auth.dto.LoginRequest;
 import com.example.demo.auth.dto.SendOtpRequest;
@@ -108,6 +109,16 @@ public class AuthController {
     @PutMapping("/me")
     public UserProfileResponse updateMe(@RequestBody @Valid UpdateProfileRequest request) {
         return authService.updateMe(request);
+    }
+
+    /**
+     * Permanently deletes the currently authenticated user's account after verifying
+     * their current password, clearing the refresh cookie on success.
+     */
+    @DeleteMapping("/me")
+    public ResponseEntity<Void> deleteMe(@RequestBody @Valid DeleteAccountRequest request) {
+        authService.deleteMe(request.password());
+        return clearCookieResponse();
     }
 
     /**

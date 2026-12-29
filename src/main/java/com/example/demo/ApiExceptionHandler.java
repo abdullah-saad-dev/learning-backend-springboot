@@ -1,7 +1,9 @@
 package com.example.demo;
 
+import com.example.demo.auth.exceptions.AccountDeletionConflictException;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidOtpException;
+import com.example.demo.auth.exceptions.InvalidPasswordException;
 import com.example.demo.notifications.exceptions.NotificationNotFoundException;
 import com.example.demo.project.exceptions.ProjectConflictException;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
@@ -94,6 +96,24 @@ public class ApiExceptionHandler {
                 .addKeyValue("error", ex.getMessage())
                 .log();
         return problem(HttpStatus.BAD_REQUEST, "Invalid verification code", ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidPasswordException.class)
+    public ProblemDetail handle(InvalidPasswordException ex) {
+        log.atDebug()
+                .setMessage("password verification rejected")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.BAD_REQUEST, "Invalid password", ex.getMessage());
+    }
+
+    @ExceptionHandler(AccountDeletionConflictException.class)
+    public ProblemDetail handle(AccountDeletionConflictException ex) {
+        log.atInfo()
+                .setMessage("account deletion blocked by domain invariant")
+                .addKeyValue("error", ex.getMessage())
+                .log();
+        return problem(HttpStatus.CONFLICT, "Cannot delete account", ex.getMessage());
     }
 
     @ExceptionHandler(InvalidAvatarException.class)

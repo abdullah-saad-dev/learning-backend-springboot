@@ -1,5 +1,6 @@
 package com.example.demo.auth.service;
 
+import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.AppUserDetails;
 import com.example.demo.auth.dto.Tokens;
@@ -7,11 +8,16 @@ import com.example.demo.auth.dto.RotationResult;
 import com.example.demo.auth.dto.UpdateProfileRequest;
 import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.entity.User;
+import com.example.demo.auth.events.UserAccountDeletedEvent;
+import com.example.demo.auth.events.UserAccountDeletingEvent;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
+import com.example.demo.auth.exceptions.InvalidPasswordException;
+import com.example.demo.auth.repository.EmailVerificationOtpRepository;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -22,6 +28,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -36,6 +43,8 @@ public class AuthService {
     private final AppSecurityContext securityContext;
     private final MailVerificationService mailVerificationService;
     private final AccessTokenRevocationStore revocationStore;
+    private final EmailVerificationOtpRepository emailVerificationOtpRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public AuthService(UserRepository userRepository,
                        JwtService jwtService,
@@ -44,7 +53,9 @@ public class AuthService {
                        PasswordEncoder passwordEncoder, Clock clock,
                        AppSecurityContext securityContext,
                        MailVerificationService mailVerificationService,
-                       AccessTokenRevocationStore revocationStore) {
+                       AccessTokenRevocationStore revocationStore,
+                       EmailVerificationOtpRepository emailVerificationOtpRepository,
+                       ApplicationEventPublisher eventPublisher) {
         this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.authenticationManager = authenticationManager;
@@ -54,6 +65,8 @@ public class AuthService {
         this.securityContext = securityContext;
         this.mailVerificationService = mailVerificationService;
         this.revocationStore = revocationStore;
+        this.emailVerificationOtpRepository = emailVerificationOtpRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -175,6 +188,44 @@ public class AuthService {
                 .addKeyValue("userId", saved.getId())
                 .log();
         return UserProfileResponse.of(saved);
+    }
+
+    /**
+     * Permanently deletes the currently authenticated user's account after verifying
+     * their password. Publishes {@link UserAccountDeletingEvent} inside the transaction
+     * so owning modules can enforce invariants or cascade solo data, then publishes
+     * {@link UserAccountDeletedEvent} for {@code AFTER_COMMIT} external cleanup.
+     */
+    @Transactional
+    public void deleteMe(String currentPassword) {
+        UUID userId = securityContext.getCurrentUserId();
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UsernameNotFoundException("the signed-in user no longer exists"));
+        if (currentPassword == null || !passwordEncoder.matches(currentPassword, user.getPassword())) {
+            throw new InvalidPasswordException("The password you entered is incorrect.");
+        }
+
+        // Capture fields before any clearAutomatically=true modifying query runs in listeners.
+        String email = user.getEmail();
+        String avatarUrl = user.getAvatarUrl();
+
+        eventPublisher.publishEvent(new UserAccountDeletingEvent(userId, email));
+        emailVerificationOtpRepository.deleteByEmail(email);
+        userRepository.deleteById(userId);
+        userRepository.flush();
+
+        eventPublisher.publishEvent(new AuditEvent(
+                "USER_DELETED",
+                "USER",
+                userId,
+                userId,
+                Map.of("email", email)
+        ));
+        eventPublisher.publishEvent(new UserAccountDeletedEvent(userId, email, avatarUrl));
+        log.atInfo()
+                .setMessage("user account deleted")
+                .addKeyValue("userId", userId)
+                .log();
     }
 
     /**
