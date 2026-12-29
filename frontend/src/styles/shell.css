@@ -240,6 +240,74 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.rail-item-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+  transition: background .1s var(--ease);
+}
+.rail-item-wrap:hover,
+.rail-item-wrap.menu-open {
+  background: rgba(255, 255, 255, 0.045);
+}
+.rail-item-wrap.active {
+  background: var(--raised);
+}
+.rail-item-wrap .rail-item {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+}
+.rail-item-wrap .rail-item:hover,
+.rail-item-wrap .rail-item[aria-current="true"] {
+  background: transparent;
+}
+.rail-item-wrap:hover .rail-item,
+.rail-item-wrap.menu-open .rail-item,
+.rail-item-wrap.active .rail-item {
+  color: var(--txt);
+}
+.rail-item-wrap.active .rail-item {
+  font-weight: 500;
+}
+.rail-item-actions {
+  display: none;
+  align-items: center;
+  padding-right: 4px;
+  flex: none;
+}
+.rail-item-wrap:hover .rail-item-actions,
+.rail-item-wrap:focus-within .rail-item-actions,
+.rail-item-wrap.menu-open .rail-item-actions {
+  display: flex;
+}
+.rail-item-wrap:hover .rail-count,
+.rail-item-wrap:focus-within .rail-count,
+.rail-item-wrap.menu-open .rail-count {
+  display: none;
+}
+
+.proj-hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.proj-action-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--txt-mute);
+  transition: color .1s var(--ease), background .1s var(--ease);
+}
+.proj-action-btn:hover,
+.proj-action-btn.active {
+  color: var(--txt);
+  background: var(--raised-hi);
+}
+
 .rail-count {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -768,6 +836,9 @@
   font-size: 11px;
   font-weight: 500;
   color: var(--txt-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pop-reset {
   font-size: 11px;
@@ -797,7 +868,7 @@
 .ptable-head,
 .ptable-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) 88px 104px 84px 104px 66px 128px;
+  grid-template-columns: minmax(220px, 1fr) 88px 104px 84px 104px 66px 128px 56px;
   align-items: center;
   gap: 12px;
   padding: 0 22px;
@@ -873,6 +944,22 @@
   display: block;
 }
 .ptable-bar span { display: block; height: 100%; background: var(--ok); }
+
+.col-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  opacity: 0;
+  transition: opacity .1s var(--ease);
+}
+.ptable-row:hover .col-actions,
+.ptable-row:focus-within .col-actions,
+.ptable-row.menu-open .col-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ptable-row .col-actions { opacity: 1; }
+}
 
 /* ── Project Overview + Properties Sidebar ── */
 .proj-overview {

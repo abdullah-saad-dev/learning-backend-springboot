@@ -23,6 +23,11 @@ export default function Rail({
   onOpenPalette,
   onNewTask,
   onNewProject,
+  onAddTaskForProject,
+  onOpenMembers,
+  onOpenProjectOverview,
+  onEditProject,
+  onDeleteProject,
   onOpenProfile,
   onLogout
 }) {
@@ -145,6 +150,11 @@ export default function Rail({
           openCountFor={openCountFor}
           onView={onView}
           onNewProject={onNewProject}
+          onAddTask={onAddTaskForProject}
+          onOpenMembers={onOpenMembers}
+          onOpenOverview={onOpenProjectOverview}
+          onEditProject={onEditProject}
+          onDeleteProject={onDeleteProject}
         />
 
         <ProjectGroup
@@ -153,6 +163,11 @@ export default function Rail({
           view={view}
           openCountFor={openCountFor}
           onView={onView}
+          onAddTask={onAddTaskForProject}
+          onOpenMembers={onOpenMembers}
+          onOpenOverview={onOpenProjectOverview}
+          onEditProject={onEditProject}
+          onDeleteProject={onDeleteProject}
         />
       </div>
     </nav>

@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { roleClass, isLead } from '../../lib/roles.js';
 import { isTaskClosed } from '../../lib/tasks.js';
 import { fmtDate } from '../../lib/dates.js';
+import ProjectActionsMenu from './ProjectActionsMenu.jsx';
 import {
   ProjectCubeIcon,
   PriorityIcon,
@@ -21,8 +23,14 @@ export default function ProjectsView({
   roleFilter,
   onOpenProject,
   onOpenMembers,
-  onNewProject
+  onNewProject,
+  onAddTask,
+  onOpenOverview,
+  onEditProject,
+  onDeleteProject
 }) {
+  const [openMenuId, setOpenMenuId] = useState(null);
+
   const filtered = projects.filter((p) => {
     const lead = isLead(p.role);
     if (roleFilter === 'lead' && !lead) return false;
@@ -67,6 +75,7 @@ export default function ProjectsView({
           <span role="columnheader" className="col-date">Target date</span>
           <span role="columnheader" className="col-count">Tasks</span>
           <span role="columnheader" className="col-status">Status</span>
+          <span role="columnheader" className="col-actions"><span className="sr">Actions</span></span>
         </div>
 
         <div className="ptable-body" role="rowgroup">
@@ -84,7 +93,7 @@ export default function ProjectsView({
               <div
                 key={project.id}
                 role="row"
-                className="ptable-row"
+                className={`ptable-row${openMenuId === project.id ? ' menu-open' : ''}`}
                 onClick={() => onOpenProject(project.id)}
               >
                 <div role="cell" className="col-name">
@@ -136,6 +145,19 @@ export default function ProjectsView({
                   <span className="ptable-bar" aria-hidden="true">
                     <span style={{ width: `${pct}%` }} />
                   </span>
+                </div>
+
+                <div role="cell" className="col-actions" onClick={(e) => e.stopPropagation()}>
+                  <ProjectActionsMenu
+                    project={project}
+                    align="right"
+                    onAddTask={onAddTask}
+                    onOpenMembers={onOpenMembers}
+                    onOpenOverview={onOpenOverview}
+                    onEditProject={onEditProject}
+                    onDeleteProject={onDeleteProject}
+                    onMenuOpenChange={(isOpen) => setOpenMenuId((prev) => (isOpen ? project.id : (prev === project.id ? null : prev)))}
+                  />
                 </div>
               </div>
             );

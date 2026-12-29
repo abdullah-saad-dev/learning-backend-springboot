@@ -10,12 +10,18 @@ export default function Popover({
   children,
   align = 'right',
   width = 248,
-  ariaLabel = 'Options'
+  ariaLabel = 'Options',
+  onOpenChange
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const triggerRef = useRef(null);
   const panelRef = useRef(null);
+
+  const setOpenState = useCallback((next) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  }, [onOpenChange]);
 
   const computePos = useCallback((rect, panelHeight) => {
     let left = align === 'right' ? rect.right - width : rect.left;
@@ -43,30 +49,40 @@ export default function Popover({
         panelRef.current && !panelRef.current.contains(e.target)
         && triggerRef.current && !triggerRef.current.contains(e.target)
       ) {
-        setOpen(false);
+        setOpenState(false);
       }
     };
     const handleKey = (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        setOpen(false);
+        setOpenState(false);
       }
+    };
+    const handleClose = (e) => {
+      if (e?.type === 'scroll' && panelRef.current && panelRef.current.contains(e.target)) {
+        return;
+      }
+      setOpenState(false);
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey, true);
+    window.addEventListener('resize', handleClose);
+    window.addEventListener('scroll', handleClose, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey, true);
+      window.removeEventListener('resize', handleClose);
+      window.removeEventListener('scroll', handleClose, true);
     };
-  }, [open]);
+  }, [open, setOpenState]);
 
   function toggle(e) {
     e.stopPropagation();
     if (!open && triggerRef.current) {
       setPos(computePos(triggerRef.current.getBoundingClientRect(), 220));
-      setOpen(true);
+      setOpenState(true);
     } else {
-      setOpen(false);
+      setOpenState(false);
     }
   }
 
@@ -90,7 +106,7 @@ export default function Popover({
           style={{ top: `${pos.top}px`, left: `${pos.left}px`, width: `${width}px` }}
           onClick={(e) => e.stopPropagation()}
         >
-          {typeof children === 'function' ? children(() => setOpen(false)) : children}
+          {typeof children === 'function' ? children(() => setOpenState(false)) : children}
         </div>,
         document.body
       )}

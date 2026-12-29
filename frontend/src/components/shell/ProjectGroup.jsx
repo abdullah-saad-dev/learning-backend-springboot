@@ -1,9 +1,23 @@
 import { useState } from 'react';
 import { roleClass, isSolo } from '../../lib/roles.js';
 import { ProjectCubeIcon, ChevronDownIcon, PlusIcon } from '../Icon.jsx';
+import ProjectActionsMenu from '../projects/ProjectActionsMenu.jsx';
 
-export default function ProjectGroup({ label, projects, view, openCountFor, onView, onNewProject }) {
+export default function ProjectGroup({
+  label,
+  projects,
+  view,
+  openCountFor,
+  onView,
+  onNewProject,
+  onAddTask,
+  onOpenMembers,
+  onOpenOverview,
+  onEditProject,
+  onDeleteProject
+}) {
   const [open, setOpen] = useState(true);
+  const [openMenuId, setOpenMenuId] = useState(null);
 
   if (projects.length === 0) return null;
 
@@ -42,19 +56,36 @@ export default function ProjectGroup({ label, projects, view, openCountFor, onVi
             const rCls = roleClass(p);
             const count = openCountFor(p);
             return (
-              <button
+              <div
                 key={p.id}
-                type="button"
-                className="rail-item"
-                aria-current={active ? 'true' : 'false'}
-                onClick={() => onView({ type: 'project', id: p.id })}
+                className={`rail-item-wrap${active ? ' active' : ''}${openMenuId === p.id ? ' menu-open' : ''}`}
               >
-                <ProjectCubeIcon size={14} className={`cube-role ${rCls}`} />
-                <span className="rail-item-label">{p.name}</span>
-                <span className="rail-count">
-                  {isSolo(p) ? 'solo' : (count > 0 ? count : '')}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  className="rail-item"
+                  aria-current={active ? 'true' : 'false'}
+                  onClick={() => onView({ type: 'project', id: p.id })}
+                >
+                  <ProjectCubeIcon size={14} className={`cube-role ${rCls}`} />
+                  <span className="rail-item-label">{p.name}</span>
+                  <span className="rail-count">
+                    {isSolo(p) ? 'solo' : (count > 0 ? count : '')}
+                  </span>
+                </button>
+
+                <div className="rail-item-actions">
+                  <ProjectActionsMenu
+                    project={p}
+                    align="left"
+                    onAddTask={onAddTask}
+                    onOpenMembers={onOpenMembers}
+                    onOpenOverview={onOpenOverview}
+                    onEditProject={onEditProject}
+                    onDeleteProject={onDeleteProject}
+                    onMenuOpenChange={(isOpen) => setOpenMenuId((prev) => (isOpen ? p.id : (prev === p.id ? null : prev)))}
+                  />
+                </div>
+              </div>
             );
           })}
         </div>

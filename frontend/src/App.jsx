@@ -14,6 +14,7 @@ import InboxView from './components/inbox/InboxView.jsx';
 import Inspector from './components/tasks/Inspector.jsx';
 import Palette from './components/overlays/Palette.jsx';
 import ConfirmSheet from './components/overlays/ConfirmSheet.jsx';
+import DeleteProjectModal from './components/overlays/DeleteProjectModal.jsx';
 import NewTaskSheet from './components/overlays/NewTaskSheet.jsx';
 import NewProjectSheet from './components/overlays/NewProjectSheet.jsx';
 import EditProjectSheet from './components/overlays/EditProjectSheet.jsx';
@@ -90,6 +91,7 @@ export default function App() {
   const [newTaskDefaultStatus, setNewTaskDefaultStatus] = useState('TODO');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [editProject, setEditProject] = useState(null);
+  const [projectToDelete, setProjectToDelete] = useState(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [membersProjectId, setMembersProjectId] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -913,6 +915,14 @@ export default function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onNewTask={() => handleOpenNewTask(activeProject?.id)}
         onNewProject={() => setNewProjectOpen(true)}
+        onAddTaskForProject={(proj) => handleOpenNewTask(proj.id)}
+        onOpenMembers={(proj) => {
+          setMembersProjectId(proj.id);
+          setMembersOpen(true);
+        }}
+        onOpenProjectOverview={(proj) => goTo({ type: 'project', id: proj.id }, 'overview')}
+        onEditProject={(proj) => setEditProject(proj)}
+        onDeleteProject={(proj) => setProjectToDelete(proj)}
         onOpenProfile={() => setProfileOpen(true)}
         onLogout={setConfirmScope}
       />
@@ -982,6 +992,10 @@ export default function App() {
                 setMembersOpen(true);
               }}
               onNewProject={() => setNewProjectOpen(true)}
+              onAddTask={(proj) => handleOpenNewTask(proj.id)}
+              onOpenOverview={(proj) => goTo({ type: 'project', id: proj.id }, 'overview')}
+              onEditProject={(proj) => setEditProject(proj)}
+              onDeleteProject={(proj) => setProjectToDelete(proj)}
             />
           ) : isProjectOverviewOrActivity ? (
             <ProjectOverview
@@ -1180,7 +1194,22 @@ export default function App() {
             ensureProjectMembers(membersProject.id, { force: true });
             reloadData();
           }}
-          onDeleted={scheduleDeleteProject}
+          onDeleted={(proj) => {
+            setMembersOpen(false);
+            setMembersProjectId(null);
+            setProjectToDelete(proj);
+          }}
+        />
+      )}
+
+      {projectToDelete && (
+        <DeleteProjectModal
+          project={projectToDelete}
+          onCancel={() => setProjectToDelete(null)}
+          onConfirm={(proj) => {
+            setProjectToDelete(null);
+            scheduleDeleteProject(proj);
+          }}
         />
       )}
 
