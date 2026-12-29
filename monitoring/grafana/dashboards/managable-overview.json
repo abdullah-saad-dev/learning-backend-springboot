@@ -5,7 +5,7 @@
   "tags": ["managable", "spring-boot", "redis", "s3", "security", "ratelimit"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "10s",
   "time": { "from": "now-30m", "to": "now" },
   "editable": true,
@@ -298,14 +298,16 @@
     {
       "id": 40,
       "type": "timeseries",
-      "title": "Outbox Email Outcomes (5m increase)",
+      "title": "Email Delivery: Outbox & Signup OTP (5m increase)",
       "datasource": { "type": "prometheus", "uid": "managable-prometheus" },
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 38 },
       "targets": [
-        { "expr": "sum(increase(notifications_email_sent_total[5m]))", "legendFormat": "sent", "refId": "A" },
-        { "expr": "sum(increase(notifications_email_retries_total[5m]))", "legendFormat": "retries", "refId": "B" },
-        { "expr": "sum(increase(notifications_email_failures_total[5m]))", "legendFormat": "failures", "refId": "C" },
-        { "expr": "sum(increase(notifications_email_pool_rejected_total[5m]))", "legendFormat": "pool rejected", "refId": "D" }
+        { "expr": "sum(increase(notifications_email_sent_total[5m]))", "legendFormat": "outbox sent", "refId": "A" },
+        { "expr": "sum(increase(notifications_email_retries_total[5m]))", "legendFormat": "outbox retries", "refId": "B" },
+        { "expr": "sum(increase(notifications_email_failures_total[5m]))", "legendFormat": "outbox failures", "refId": "C" },
+        { "expr": "sum(increase(notifications_email_pool_rejected_total[5m]))", "legendFormat": "outbox pool rejected", "refId": "D" },
+        { "expr": "sum(increase(auth_otp_sent_total[5m]))", "legendFormat": "otp sent (sync)", "refId": "E" },
+        { "expr": "sum(increase(auth_otp_send_failures_total[5m]))", "legendFormat": "otp failed (sync)", "refId": "F" }
       ]
     },
     {
