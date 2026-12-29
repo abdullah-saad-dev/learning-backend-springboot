@@ -96,7 +96,7 @@ public class S3AvatarStorage implements AvatarStorage {
     }
 
     @Override
-    public void deleteQuietly(String objectKey) {
+    public void delete(String objectKey) {
         if (objectKey == null || objectKey.isBlank()) {
             return;
         }
@@ -109,14 +109,20 @@ public class S3AvatarStorage implements AvatarStorage {
             );
             metrics.recordDelete();
         } catch (CallNotPermittedException ex) {
-            log.atWarn()
-                    .setMessage("Skipping avatar delete because storage circuit breaker is open")
-                    .addKeyValue("objectKey", objectKey)
-                    .log();
+            throw new AvatarStorageUnavailableException("Avatar storage circuit breaker is open", ex);
         } catch (RuntimeException ex) {
             metrics.recordError();
+            throw new AvatarStorageUnavailableException("Failed to delete avatar object from storage", ex);
+        }
+    }
+
+    @Override
+    public void deleteQuietly(String objectKey) {
+        try {
+            delete(objectKey);
+        } catch (AvatarStorageUnavailableException ex) {
             log.atWarn()
-                    .setMessage("Failed to delete old avatar object; continuing")
+                    .setMessage("Best-effort avatar delete failed; continuing")
                     .addKeyValue("objectKey", objectKey)
                     .setCause(ex)
                     .log();

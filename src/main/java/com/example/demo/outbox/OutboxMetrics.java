@@ -24,6 +24,10 @@ public class OutboxMetrics {
     private final Counter kafkaPublishedCounter;
     private final Counter kafkaPublishErrorsCounter;
     private final Counter kafkaDltCounter;
+    private final Counter userDeletedProcessedCounter;
+    private final Counter userDeletedDeduplicatedCounter;
+    private final Counter userDeletedRetriesCounter;
+    private final Counter userDeletedFailuresCounter;
 
     public OutboxMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
@@ -52,7 +56,19 @@ public class OutboxMetrics {
                 .description("Errors publishing outbox email events to Kafka")
                 .register(meterRegistry);
         this.kafkaDltCounter = Counter.builder("outbox.kafka.dlt")
-                .description("Outbox email messages routed to the Kafka dead-letter topic")
+                .description("Outbox messages routed to a Kafka dead-letter topic")
+                .register(meterRegistry);
+        this.userDeletedProcessedCounter = Counter.builder("auth.account.deleted.processed")
+                .description("Async USER_DELETED cleanup events processed successfully")
+                .register(meterRegistry);
+        this.userDeletedDeduplicatedCounter = Counter.builder("auth.account.deleted.deduplicated")
+                .description("Duplicate USER_DELETED events skipped via processed_outbox_events")
+                .register(meterRegistry);
+        this.userDeletedRetriesCounter = Counter.builder("auth.account.deleted.retries")
+                .description("Async USER_DELETED consumer retry attempts")
+                .register(meterRegistry);
+        this.userDeletedFailuresCounter = Counter.builder("auth.account.deleted.failures")
+                .description("Async USER_DELETED events permanently failed and routed to DLT")
                 .register(meterRegistry);
     }
 
@@ -98,5 +114,21 @@ public class OutboxMetrics {
 
     public void recordKafkaDlt() {
         kafkaDltCounter.increment();
+    }
+
+    public void recordUserDeletedProcessed() {
+        userDeletedProcessedCounter.increment();
+    }
+
+    public void recordUserDeletedDeduplicated() {
+        userDeletedDeduplicatedCounter.increment();
+    }
+
+    public void recordUserDeletedRetry() {
+        userDeletedRetriesCounter.increment();
+    }
+
+    public void recordUserDeletedFailure() {
+        userDeletedFailuresCounter.increment();
     }
 }

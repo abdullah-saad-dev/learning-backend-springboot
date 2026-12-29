@@ -3,7 +3,6 @@ package com.example.demo.auth.service;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.entity.User;
-import com.example.demo.auth.events.UserAccountDeletedEvent;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.storage.AvatarImageProcessor;
 import com.example.demo.storage.StoredAvatar;
@@ -11,8 +10,6 @@ import com.example.demo.storage.port.AvatarStorage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.event.TransactionPhase;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
@@ -96,11 +93,6 @@ public class AvatarService {
                 .addKeyValue("userId", userId)
                 .log();
         return result.profile();
-    }
-
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    public void onUserAccountDeleted(UserAccountDeletedEvent event) {
-        deletePreviousQuietly(event.avatarUrl());
     }
 
     private void deletePreviousQuietly(String previousUrl) {
