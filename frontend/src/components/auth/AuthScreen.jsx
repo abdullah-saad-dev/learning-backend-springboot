@@ -86,7 +86,6 @@ export default function AuthScreen({ mode, onMode, onDone }) {
 
     setBusy(true);
     try {
-      await api.verifySignupOtp(form.email.trim(), otp.trim());
       const me = await api.signup(form.username.trim(), form.email.trim(), form.password, otp.trim());
       onDone(me);
     } catch (err) {
