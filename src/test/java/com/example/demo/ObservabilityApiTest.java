@@ -70,6 +70,9 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("outboxKafkaCircuitBreaker")
     private CircuitBreaker outboxKafkaCircuitBreaker;
+    @Autowired
+    @Qualifier("otpRedisCircuitBreaker")
+    private CircuitBreaker otpRedisCircuitBreaker;
 
     @BeforeEach
     void setUp() {
@@ -78,6 +81,7 @@ class ObservabilityApiTest {
         authRevocationCircuitBreaker.reset();
         rateLimiterCircuitBreaker.reset();
         outboxKafkaCircuitBreaker.reset();
+        otpRedisCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -102,6 +106,7 @@ class ObservabilityApiTest {
         authRevocationCircuitBreaker.reset();
         rateLimiterCircuitBreaker.reset();
         outboxKafkaCircuitBreaker.reset();
+        otpRedisCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -140,11 +145,15 @@ class ObservabilityApiTest {
         assertThat(adminUpDoc.<String>read("$.components.outboxKafka.status")).isEqualTo("UP");
         assertThat(adminUpDoc.<String>read("$.components.outboxKafka.details.mode")).isEqualTo("kafka");
         assertThat(adminUpDoc.<String>read("$.components.outboxKafka.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.otpRedis.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.otpRedis.details.mode")).isEqualTo("redis");
+        assertThat(adminUpDoc.<String>read("$.components.otpRedis.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("auth.otp.store.health").gauge().value()).isEqualTo(1.0);
 
         // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -259,6 +268,31 @@ class ObservabilityApiTest {
 
         outboxKafkaCircuitBreaker.reset();
         assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(1.0);
+
+        // Open OTP Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees otpRedis details
+        otpRedisCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("auth.otp.store.health").gauge().value()).isEqualTo(0.0);
+
+        HttpResponse<String> pubOtpDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubOtpDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubOtpDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubOtpDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userOtpDown = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userOtpDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userOtpDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(userOtpDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminOtpDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminOtpDown.statusCode()).isEqualTo(200);
+        DocumentContext adminOtpDoc = JsonPath.parse(adminOtpDown.body());
+        assertThat(adminOtpDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminOtpDoc.<String>read("$.components.otpRedis.status")).isEqualTo("DEGRADED");
+        assertThat(adminOtpDoc.<String>read("$.components.otpRedis.details.mode")).isEqualTo("unavailable");
+        assertThat(adminOtpDoc.<String>read("$.components.otpRedis.details.circuitState")).isEqualTo("OPEN");
+
+        otpRedisCircuitBreaker.reset();
+        assertThat(meterRegistry.get("auth.otp.store.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -336,6 +370,11 @@ class ObservabilityApiTest {
                 .contains("auth_revocation_health")
                 .contains("auth_otp_sent_total")
                 .contains("auth_otp_send_failures_total")
+                .contains("auth_otp_verified_total")
+                .contains("auth_otp_invalid_total")
+                .contains("auth_otp_lockouts_total")
+                .contains("auth_otp_store_errors_total")
+                .contains("auth_otp_store_health")
                 .contains("ratelimit_requests_total")
                 .contains("ratelimit_errors_total")
                 .contains("ratelimit_health")

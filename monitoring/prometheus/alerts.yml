@@ -100,6 +100,24 @@ groups:
           summary: "outbox-kafka circuit breaker is OPEN"
           description: "Resilience4j circuit breaker outbox-kafka on {{ $labels.instance }} is open; outbox rows retry via the 5s safety-net relay."
 
+      - alert: OtpRedisDegraded
+        expr: auth_otp_store_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signup OTP Redis store is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} cannot reach Redis for signup OTPs; /auth/otp/* endpoints return 503."
+
+      - alert: OtpRedisCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="otp-redis",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "otp-redis circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker otp-redis on {{ $labels.instance }} is open; signup OTP endpoints fail fast with 503."
+
       - alert: OutboxEmailFailuresDetected
         expr: increase(notifications_email_failures_total[5m]) > 0
         for: 0m
