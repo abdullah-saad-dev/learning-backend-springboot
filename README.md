@@ -5,8 +5,6 @@ A full-stack Spring Boot + React workspace built around the parts that usually g
 **Java 25 · Spring Boot 4.0.6 · Spring Security 7 · PostgreSQL 18 · Flyway · JPA · Micrometer/Prometheus · Testcontainers · React 18 · Vite · Nginx · Docker**
 — 127 integration & unit tests, all green.
 
-See [`docs/ARCHITECTURE_TRADEOFFS.md`](docs/ARCHITECTURE_TRADEOFFS.md) for implemented hardening work, configuration knobs, and the roadmap for future distributed upgrades (Redis Pub/Sub, CDC/SQS/SES, object storage, Grafana dashboards).
-
 ---
 
 ## Skills & Engineering Gains
