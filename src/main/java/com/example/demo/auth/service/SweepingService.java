@@ -6,6 +6,7 @@ import com.example.demo.auth.repository.RefreshTokenRepository;
 import com.example.demo.notifications.repository.NotificationRepository;
 import com.example.demo.outbox.OutboxEventRepository;
 import com.example.demo.outbox.OutboxStatus;
+import com.example.demo.outbox.ProcessedOutboxEventRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
@@ -33,24 +34,28 @@ public class SweepingService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final EmailVerificationOtpRepository otpRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final ProcessedOutboxEventRepository processedOutboxEventRepository;
     private final NotificationRepository notificationRepository;
     private final AuditLogRepository auditLogRepository;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
     private final Duration sentRetention;
     private final Duration failedRetention;
+    private final Duration processedOutboxRetention;
     private final Duration archivedNotificationsRetention;
     private final Duration auditLogsRetention;
     private final Counter deletedRefreshTokensCounter;
     private final Counter deletedOtpsCounter;
     private final Counter deletedOutboxSentCounter;
     private final Counter deletedOutboxFailedCounter;
+    private final Counter deletedProcessedOutboxCounter;
     private final Counter deletedArchivedNotificationsCounter;
     private final Counter deletedAuditLogsCounter;
 
     public SweepingService(RefreshTokenRepository refreshTokenRepository,
                            EmailVerificationOtpRepository otpRepository,
                            OutboxEventRepository outboxEventRepository,
+                           ProcessedOutboxEventRepository processedOutboxEventRepository,
                            NotificationRepository notificationRepository,
                            AuditLogRepository auditLogRepository,
                            JdbcTemplate jdbcTemplate,
@@ -58,23 +63,27 @@ public class SweepingService {
                            MeterRegistry meterRegistry,
                            @Value("${app.outbox.sent-retention:24h}") Duration sentRetention,
                            @Value("${app.outbox.failed-retention:7d}") Duration failedRetention,
+                           @Value("${app.outbox.processed-retention:7d}") Duration processedOutboxRetention,
                            @Value("${app.retention.archived-notifications:90d}") Duration archivedNotificationsRetention,
                            @Value("${app.retention.audit-logs:180d}") Duration auditLogsRetention) {
         this.refreshTokenRepository = refreshTokenRepository;
         this.otpRepository = otpRepository;
         this.outboxEventRepository = outboxEventRepository;
+        this.processedOutboxEventRepository = processedOutboxEventRepository;
         this.notificationRepository = notificationRepository;
         this.auditLogRepository = auditLogRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.clock = clock;
         this.sentRetention = sentRetention;
         this.failedRetention = failedRetention;
+        this.processedOutboxRetention = processedOutboxRetention;
         this.archivedNotificationsRetention = archivedNotificationsRetention;
         this.auditLogsRetention = auditLogsRetention;
         this.deletedRefreshTokensCounter = sweepCounter(meterRegistry, "refresh_tokens");
         this.deletedOtpsCounter = sweepCounter(meterRegistry, "otps");
         this.deletedOutboxSentCounter = sweepCounter(meterRegistry, "outbox_sent");
         this.deletedOutboxFailedCounter = sweepCounter(meterRegistry, "outbox_failed");
+        this.deletedProcessedOutboxCounter = sweepCounter(meterRegistry, "processed_outbox");
         this.deletedArchivedNotificationsCounter = sweepCounter(meterRegistry, "archived_notifications");
         this.deletedAuditLogsCounter = sweepCounter(meterRegistry, "audit_logs");
     }
@@ -113,6 +122,8 @@ public class SweepingService {
                 OutboxStatus.SENT, now.minus(sentRetention));
         int deletedFailedOutbox = outboxEventRepository.deleteByStatusAndProcessedAtBefore(
                 OutboxStatus.FAILED, now.minus(failedRetention));
+        int deletedProcessedOutbox = processedOutboxEventRepository.deleteByProcessedAtBefore(
+                now.minus(processedOutboxRetention));
         int deletedArchivedNotifications = notificationRepository.deleteArchivedBefore(
                 now.minus(archivedNotificationsRetention));
         int deletedAuditLogs = auditLogRepository.deleteCreatedBefore(
@@ -129,6 +140,9 @@ public class SweepingService {
         if (deletedFailedOutbox > 0) {
             deletedOutboxFailedCounter.increment(deletedFailedOutbox);
         }
+        if (deletedProcessedOutbox > 0) {
+            deletedProcessedOutboxCounter.increment(deletedProcessedOutbox);
+        }
         if (deletedArchivedNotifications > 0) {
             deletedArchivedNotificationsCounter.increment(deletedArchivedNotifications);
         }
@@ -141,6 +155,7 @@ public class SweepingService {
                 .addKeyValue("deletedOtps", deletedOtps)
                 .addKeyValue("deletedSentOutboxEvents", deletedSentOutbox)
                 .addKeyValue("deletedFailedOutboxEvents", deletedFailedOutbox)
+                .addKeyValue("deletedProcessedOutboxEvents", deletedProcessedOutbox)
                 .addKeyValue("deletedArchivedNotifications", deletedArchivedNotifications)
                 .addKeyValue("deletedAuditLogs", deletedAuditLogs)
                 .log();
