@@ -15,12 +15,16 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.WebRequest;
 
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
+import java.util.Objects;
 import java.util.UUID;
 
 @RestController
@@ -50,8 +54,21 @@ public class TaskController {
         return service.summarize();
     }
     @GetMapping("/{id}")
-    public TaskResponse findById(@PathVariable("id") UUID id) {
-        return TaskResponse.of(service.findById(id));
+    public ResponseEntity<TaskResponse> findById(@PathVariable("id") UUID id, WebRequest request) {
+        TaskResponse response = TaskResponse.of(service.findById(id));
+        String etag = "\"task-" + response.id() + "-v" + response.version()
+                + "-" + Integer.toHexString(Objects.hashCode(response.assigneeUsername())) + "\"";
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        if (request.checkNotModified(etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(response);
     }
 
     @PostMapping

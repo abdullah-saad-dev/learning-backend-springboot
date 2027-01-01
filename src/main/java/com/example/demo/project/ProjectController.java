@@ -11,8 +11,11 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
@@ -44,10 +47,29 @@ public class ProjectController {
     }
 
     @GetMapping("/{projectId}")
-    public ProjectResponse findById(@PathVariable("projectId") UUID projectId) {
+    public ResponseEntity<ProjectResponse> findById(@PathVariable("projectId") UUID projectId, WebRequest request) {
         UUID currentUserId = securityContext.getCurrentUserId();
         Project project = projectService.findById(projectId);
-        return ProjectResponse.of(project, currentUserId, projectService.findTaskCounts(projectId));
+        ProjectResponse response = ProjectResponse.of(project, currentUserId, projectService.findTaskCounts(projectId));
+        String etag = "\"project-" + response.id()
+                + "-v" + response.version()
+                + "-" + response.role()
+                + "-m" + response.memberCount()
+                + "-t" + response.totalTaskCount()
+                + "-" + response.openTaskCount()
+                + "-" + response.startedTaskCount()
+                + "-" + response.doneTaskCount() + "\"";
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        if (request.checkNotModified(etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(response);
     }
 
     @PostMapping
