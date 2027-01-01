@@ -9,11 +9,12 @@
     "s3",
     "security",
     "ratelimit",
-    "kafka"
+    "kafka",
+    "cache"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 6,
+  "version": 7,
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -1255,6 +1256,106 @@
           "expr": "sum(hikaricp_connections_pending)",
           "legendFormat": "pending",
           "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 800,
+      "type": "row",
+      "title": "Distributed Read Cache (Redis)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 57
+      }
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Read Cache Health",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "managable-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 4,
+        "x": 0,
+        "y": 58
+      },
+      "targets": [
+        {
+          "expr": "min(cache_health)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DEGRADED",
+                  "color": "orange"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        }
+      },
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 62,
+      "type": "timeseries",
+      "title": "Read Cache Requests & Evictions (5m increase)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "managable-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 20,
+        "x": 4,
+        "y": 58
+      },
+      "targets": [
+        {
+          "expr": "sum by (cache, outcome) (increase(cache_requests_total[5m]))",
+          "legendFormat": "{{cache}} {{outcome}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cache) (increase(cache_evictions_total[5m]))",
+          "legendFormat": "{{cache}} evicted",
+          "refId": "B"
         }
       ]
     }

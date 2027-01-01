@@ -73,6 +73,9 @@ class ObservabilityApiTest {
     @Autowired
     @Qualifier("otpRedisCircuitBreaker")
     private CircuitBreaker otpRedisCircuitBreaker;
+    @Autowired
+    @Qualifier("readCacheCircuitBreaker")
+    private CircuitBreaker readCacheCircuitBreaker;
 
     @BeforeEach
     void setUp() {
@@ -82,6 +85,7 @@ class ObservabilityApiTest {
         rateLimiterCircuitBreaker.reset();
         outboxKafkaCircuitBreaker.reset();
         otpRedisCircuitBreaker.reset();
+        readCacheCircuitBreaker.reset();
         sseBroker.closeAll();
         jdbc.execute("truncate table outbox_events, notifications, task_comments, audit_logs, tasks, projects, users cascade");
         insertUser(ALICE, "Alice", "alice@example.com", "USER");
@@ -107,6 +111,7 @@ class ObservabilityApiTest {
         rateLimiterCircuitBreaker.reset();
         outboxKafkaCircuitBreaker.reset();
         otpRedisCircuitBreaker.reset();
+        readCacheCircuitBreaker.reset();
         sseBroker.closeAll();
     }
 
@@ -148,12 +153,16 @@ class ObservabilityApiTest {
         assertThat(adminUpDoc.<String>read("$.components.otpRedis.status")).isEqualTo("UP");
         assertThat(adminUpDoc.<String>read("$.components.otpRedis.details.mode")).isEqualTo("redis");
         assertThat(adminUpDoc.<String>read("$.components.otpRedis.details.circuitState")).isEqualTo("CLOSED");
+        assertThat(adminUpDoc.<String>read("$.components.readCache.status")).isEqualTo("UP");
+        assertThat(adminUpDoc.<String>read("$.components.readCache.details.mode")).isEqualTo("redis");
+        assertThat(adminUpDoc.<String>read("$.components.readCache.details.circuitState")).isEqualTo("CLOSED");
         assertThat(meterRegistry.get("sse.redis.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("storage.avatars.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("auth.revocation.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("ratelimit.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("outbox.kafka.health").gauge().value()).isEqualTo(1.0);
         assertThat(meterRegistry.get("auth.otp.store.health").gauge().value()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("cache.health").gauge().value()).isEqualTo(1.0);
 
         // Open Redis circuit: app stays HTTP 200 DEGRADED; only ADMIN sees sseRedis details
         sseRedisCircuitBreaker.transitionToOpenState();
@@ -293,6 +302,31 @@ class ObservabilityApiTest {
 
         otpRedisCircuitBreaker.reset();
         assertThat(meterRegistry.get("auth.otp.store.health").gauge().value()).isEqualTo(1.0);
+
+        // Open read cache circuit: app stays HTTP 200 DEGRADED; only ADMIN sees readCache details
+        readCacheCircuitBreaker.transitionToOpenState();
+        assertThat(meterRegistry.get("cache.health").gauge().value()).isEqualTo(0.0);
+
+        HttpResponse<String> pubCacheDown = get(mgmtUrl("/actuator/health"), null);
+        assertThat(pubCacheDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(pubCacheDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(pubCacheDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> userCacheDown = get(mgmtUrl("/actuator/health"), userToken);
+        assertThat(userCacheDown.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(userCacheDown.body(), "$.status")).isEqualTo("DEGRADED");
+        assertThat(userCacheDown.body()).doesNotContain("\"components\"");
+
+        HttpResponse<String> adminCacheDown = get(mgmtUrl("/actuator/health"), adminToken);
+        assertThat(adminCacheDown.statusCode()).isEqualTo(200);
+        DocumentContext adminCacheDoc = JsonPath.parse(adminCacheDown.body());
+        assertThat(adminCacheDoc.<String>read("$.status")).isEqualTo("DEGRADED");
+        assertThat(adminCacheDoc.<String>read("$.components.readCache.status")).isEqualTo("DEGRADED");
+        assertThat(adminCacheDoc.<String>read("$.components.readCache.details.mode")).isEqualTo("db-fallback");
+        assertThat(adminCacheDoc.<String>read("$.components.readCache.details.circuitState")).isEqualTo("OPEN");
+
+        readCacheCircuitBreaker.reset();
+        assertThat(meterRegistry.get("cache.health").gauge().value()).isEqualTo(1.0);
     }
 
     @Test
@@ -375,6 +409,9 @@ class ObservabilityApiTest {
                 .contains("auth_otp_lockouts_total")
                 .contains("auth_otp_store_errors_total")
                 .contains("auth_otp_store_health")
+                .contains("cache_requests_total")
+                .contains("cache_evictions_total")
+                .contains("cache_health")
                 .contains("auth_account_deleted_processed_total")
                 .contains("auth_account_deleted_deduplicated_total")
                 .contains("auth_account_deleted_retries_total")

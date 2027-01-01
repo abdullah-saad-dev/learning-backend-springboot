@@ -118,6 +118,24 @@ groups:
           summary: "otp-redis circuit breaker is OPEN"
           description: "Resilience4j circuit breaker otp-redis on {{ $labels.instance }} is open; signup OTP endpoints fail fast with 503."
 
+      - alert: ReadCacheDegraded
+        expr: cache_health == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Distributed read cache is degraded ({{ $labels.instance }})"
+          description: "Instance {{ $labels.instance }} cannot reach Redis for read caching and is falling back cleanly to PostgreSQL."
+
+      - alert: ReadCacheCircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{name="read-cache",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "read-cache circuit breaker is OPEN"
+          description: "Resilience4j circuit breaker read-cache on {{ $labels.instance }} is open; cached reads fall back to PostgreSQL."
+
       - alert: OutboxEmailFailuresDetected
         expr: increase(notifications_email_failures_total[5m]) > 0
         for: 0m
