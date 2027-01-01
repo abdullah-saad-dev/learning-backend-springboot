@@ -40,17 +40,10 @@ public class PostgresTestContainer {
     }
 
     @Bean(initMethod = "start", destroyMethod = "stop")
+    @ServiceConnection(name = "redis")
     GenericContainer<?> redis() {
         return new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
                 .withExposedPorts(6379);
-    }
-
-    @Bean
-    DynamicPropertyRegistrar redisProperties(GenericContainer<?> redis) {
-        return registry -> {
-            registry.add("spring.data.redis.host", redis::getHost);
-            registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
-        };
     }
 
     @Bean(initMethod = "start", destroyMethod = "stop")
