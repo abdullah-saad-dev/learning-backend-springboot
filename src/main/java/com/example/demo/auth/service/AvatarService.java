@@ -4,6 +4,8 @@ import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.cache.CacheNamespaces;
+import com.example.demo.cache.TransactionAwareCacheEvictor;
 import com.example.demo.storage.AvatarImageProcessor;
 import com.example.demo.storage.StoredAvatar;
 import com.example.demo.storage.port.AvatarStorage;
@@ -32,17 +34,20 @@ public class AvatarService {
     private final AvatarImageProcessor imageProcessor;
     private final AvatarStorage avatarStorage;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionAwareCacheEvictor cacheEvictor;
 
     public AvatarService(UserRepository userRepository,
                          AppSecurityContext securityContext,
                          AvatarImageProcessor imageProcessor,
                          AvatarStorage avatarStorage,
-                         TransactionTemplate transactionTemplate) {
+                         TransactionTemplate transactionTemplate,
+                         TransactionAwareCacheEvictor cacheEvictor) {
         this.userRepository = userRepository;
         this.securityContext = securityContext;
         this.imageProcessor = imageProcessor;
         this.avatarStorage = avatarStorage;
         this.transactionTemplate = transactionTemplate;
+        this.cacheEvictor = cacheEvictor;
     }
 
     public UserProfileResponse uploadMyAvatar(byte[] rawBytes) {
@@ -67,6 +72,7 @@ public class AvatarService {
             throw ex;
         }
 
+        cacheEvictor.evictAfterCommit(CacheNamespaces.USER_PROFILE, userId.toString());
         deletePreviousQuietly(result.previousUrl());
         log.atInfo()
                 .setMessage("user avatar updated")
@@ -87,6 +93,7 @@ public class AvatarService {
             return new AvatarUpdateResult(previousUrl, UserProfileResponse.of(saved));
         });
 
+        cacheEvictor.evictAfterCommit(CacheNamespaces.USER_PROFILE, userId.toString());
         deletePreviousQuietly(result.previousUrl());
         log.atInfo()
                 .setMessage("user avatar removed")

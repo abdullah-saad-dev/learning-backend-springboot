@@ -6,6 +6,7 @@ import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
+import com.example.demo.project.ProjectSecurity;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
 import com.example.demo.tasks.dtos.TaskSummaryResponse;
 import com.example.demo.tasks.dtos.UpdateTaskRequest;
@@ -45,16 +46,19 @@ public class TaskService {
 
     private final TaskRepository taskRepository;
     private final ProjectRepository projectRepository;
+    private final ProjectSecurity projectSecurity;
     private final UserRepository userRepository;
     private final Clock clock;
     private final AppSecurityContext securityContext;
     private final ApplicationEventPublisher eventPublisher;
 
     public TaskService(TaskRepository taskRepository, ProjectRepository projectRepository,
+                       ProjectSecurity projectSecurity,
                        UserRepository userRepository, Clock clock, AppSecurityContext securityContext,
                        ApplicationEventPublisher eventPublisher) {
         this.taskRepository = taskRepository;
         this.projectRepository = projectRepository;
+        this.projectSecurity = projectSecurity;
         this.userRepository = userRepository;
         this.clock = clock;
         this.securityContext = securityContext;
@@ -187,7 +191,7 @@ public class TaskService {
         if (assigneeId == null) {
             return null;
         }
-        if (!projectRepository.isMember(projectId, assigneeId)) {
+        if (!projectSecurity.isMember(projectId, assigneeId)) {
             throw new InvalidAssigneeException(assigneeId, projectId);
         }
         return userRepository.getReferenceById(assigneeId);

@@ -4,6 +4,10 @@ import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.cache.CacheNamespaces;
+import com.example.demo.cache.ReadCacheTtlProperties;
+import com.example.demo.cache.TransactionAwareCacheEvictor;
+import com.example.demo.cache.port.ReadCache;
 import com.example.demo.project.dtos.CreateProjectRequest;
 import com.example.demo.project.dtos.ProjectMemberResponse;
 import com.example.demo.project.dtos.ProjectResponse;
@@ -46,16 +50,28 @@ public class ProjectService {
     private final AppSecurityContext securityContext;
     private final UserRepository userRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final ReadCache readCache;
+    private final TransactionAwareCacheEvictor cacheEvictor;
+    private final ReadCacheTtlProperties cacheTtlProperties;
+    private final ProjectSecurity projectSecurity;
 
     public ProjectService(ProjectRepository projectRepository, TaskRepository taskRepository,
                           Clock clock, AppSecurityContext securityContext, UserRepository userRepository,
-                          ApplicationEventPublisher eventPublisher) {
+                          ApplicationEventPublisher eventPublisher,
+                          ReadCache readCache,
+                          TransactionAwareCacheEvictor cacheEvictor,
+                          ReadCacheTtlProperties cacheTtlProperties,
+                          ProjectSecurity projectSecurity) {
         this.projectRepository = projectRepository;
         this.taskRepository = taskRepository;
         this.clock = clock;
         this.securityContext = securityContext;
         this.userRepository = userRepository;
         this.eventPublisher = eventPublisher;
+        this.readCache = readCache;
+        this.cacheEvictor = cacheEvictor;
+        this.cacheTtlProperties = cacheTtlProperties;
+        this.projectSecurity = projectSecurity;
     }
 
     /**
@@ -219,6 +235,13 @@ public class ProjectService {
                 .membersWithRole(members)
                 .build();
         Project savedProject = projectRepository.save(project);
+        List<String> roleKeys = members.keySet().stream()
+                .map(User::getId)
+                .filter(id -> id != null)
+                .map(memberId -> ProjectSecurity.roleCacheKey(savedProject.getId(), memberId))
+                .toList();
+        cacheEvictor.evictAllAfterCommit(CacheNamespaces.PROJECT_ROLE, roleKeys);
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_MEMBERS, savedProject.getId().toString());
         eventPublisher.publishEvent(new AuditEvent(
                 "PROJECT_CREATED", "PROJECT", savedProject.getId(), current.getId(), projectChanges(savedProject)));
         log.atInfo()
@@ -235,11 +258,17 @@ public class ProjectService {
     @Transactional
     @PreAuthorize("hasRole('ADMIN') or @projectSecurity.isManager(#id)")
     public void delete(UUID id, long expectedVersion) {
+        List<UUID> memberIds = projectRepository.findMemberIds(id);
         int deletedRows = projectRepository.delete(id, expectedVersion);
         UUID userId = securityContext.getCurrentUserId();
         if (deletedRows == 0) {
             throw new ProjectConflictException("the project changed while viewing, please refresh the page and try again");
         }
+        cacheEvictor.evictAllAfterCommit(
+                CacheNamespaces.PROJECT_ROLE,
+                memberIds.stream().map(memberId -> ProjectSecurity.roleCacheKey(id, memberId)).toList()
+        );
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_MEMBERS, id.toString());
         eventPublisher.publishEvent(new AuditEvent(
                 "PROJECT_DELETED", "PROJECT", id, userId, Map.of("version", expectedVersion)));
         log.atInfo()
@@ -290,15 +319,16 @@ public class ProjectService {
      */
     @Transactional(readOnly = true)
     public List<ProjectMemberResponse> getMembers(UUID projectId) {
-        Project project = read(projectId);
-        return project.getMembersWithRole().entrySet().stream()
-                .map(e -> new ProjectMemberResponse(
-                        e.getKey().getId(),
-                        e.getKey().getUsername(),
-                        e.getKey().getEmail(),
-                        e.getValue()
-                ))
-                .toList();
+        if (!projectSecurity.isMember(projectId)) {
+            throw new ProjectNotFoundException("no project with id " + projectId);
+        }
+        String cacheKey = projectId.toString();
+        return readCache.getList(CacheNamespaces.PROJECT_MEMBERS, cacheKey, ProjectMemberResponse.class)
+                .orElseGet(() -> {
+                    List<ProjectMemberResponse> members = projectRepository.findMemberResponses(projectId);
+                    readCache.put(CacheNamespaces.PROJECT_MEMBERS, cacheKey, members, cacheTtlProperties.projectMembers());
+                    return members;
+                });
     }
 
     /**
@@ -331,6 +361,8 @@ public class ProjectService {
         ProjectRole finalRole = role != null ? role : ProjectRole.MEMBER;
         project.addMember(user, finalRole);
         projectRepository.save(project);
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_ROLE, ProjectSecurity.roleCacheKey(projectId, user.getId()));
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_MEMBERS, projectId.toString());
         eventPublisher.publishEvent(new AuditEvent(
                 "MEMBER_ADDED", "PROJECT", projectId, securityContext.getCurrentUserId(),
                 Map.of("memberId", user.getId().toString(), "username", user.getUsername(), "role", finalRole.name())));
@@ -356,6 +388,8 @@ public class ProjectService {
         taskRepository.unassignUserFromProject(projectId, userId);
         project.removeMember(userId);
         projectRepository.save(project);
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_ROLE, ProjectSecurity.roleCacheKey(projectId, userId));
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_MEMBERS, projectId.toString());
         eventPublisher.publishEvent(new AuditEvent(
                 "MEMBER_REMOVED", "PROJECT", projectId, securityContext.getCurrentUserId(),
                 Map.of("memberId", userId.toString())));
@@ -384,6 +418,8 @@ public class ProjectService {
         ProjectRole previousRole = project.getMembersWithRole().get(user);
         project.addMember(user, role);
         projectRepository.save(project);
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_ROLE, ProjectSecurity.roleCacheKey(projectId, userId));
+        cacheEvictor.evictAfterCommit(CacheNamespaces.PROJECT_MEMBERS, projectId.toString());
         eventPublisher.publishEvent(new AuditEvent(
                 "MEMBER_ROLE_CHANGED", "PROJECT", projectId, securityContext.getCurrentUserId(),
                 Map.of(

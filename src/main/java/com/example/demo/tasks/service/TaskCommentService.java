@@ -10,6 +10,7 @@ import com.example.demo.notifications.enums.NotificationType;
 import com.example.demo.notifications.events.TaskCommentPushEvent;
 import com.example.demo.notifications.service.NotificationService;
 import com.example.demo.project.ProjectRepository;
+import com.example.demo.project.ProjectSecurity;
 import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.tasks.dtos.CommentPageResponse;
 import com.example.demo.tasks.dtos.CommentSearchPageResponse;
@@ -73,6 +74,7 @@ public class TaskCommentService {
     private final TaskCommentRepository commentRepository;
     private final TaskRepository taskRepository;
     private final ProjectRepository projectRepository;
+    private final ProjectSecurity projectSecurity;
     private final UserRepository userRepository;
     private final NotificationService notificationService;
     private final AppSecurityContext securityContext;
@@ -83,6 +85,7 @@ public class TaskCommentService {
     public TaskCommentService(TaskCommentRepository commentRepository,
                               TaskRepository taskRepository,
                               ProjectRepository projectRepository,
+                              ProjectSecurity projectSecurity,
                               UserRepository userRepository,
                               NotificationService notificationService,
                               AppSecurityContext securityContext,
@@ -92,6 +95,7 @@ public class TaskCommentService {
         this.commentRepository = commentRepository;
         this.taskRepository = taskRepository;
         this.projectRepository = projectRepository;
+        this.projectSecurity = projectSecurity;
         this.userRepository = userRepository;
         this.notificationService = notificationService;
         this.securityContext = securityContext;
@@ -347,7 +351,7 @@ public class TaskCommentService {
 
         UUID projectId = task.getProject().getId();
         boolean isAuthor = comment.getAuthor() != null && userId.equals(comment.getAuthor().getId());
-        boolean isManager = projectRepository.isManager(projectId, userId);
+        boolean isManager = projectSecurity.isManager(projectId, userId);
         if (!isAuthor && !isManager && !isAdmin()) {
             throw new AccessDeniedException("Only the comment author or a project manager can delete this comment");
         }

@@ -10,10 +10,15 @@ import com.example.demo.auth.dto.UserProfileResponse;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.events.UserAccountDeletedEvent;
 import com.example.demo.auth.events.UserAccountDeletingEvent;
+import com.example.demo.auth.events.UserProfileUpdatedEvent;
 import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidPasswordException;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
+import com.example.demo.cache.CacheNamespaces;
+import com.example.demo.cache.ReadCacheTtlProperties;
+import com.example.demo.cache.TransactionAwareCacheEvictor;
+import com.example.demo.cache.port.ReadCache;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -43,6 +48,9 @@ public class AuthService {
     private final MailVerificationService mailVerificationService;
     private final AccessTokenRevocationStore revocationStore;
     private final ApplicationEventPublisher eventPublisher;
+    private final ReadCache readCache;
+    private final TransactionAwareCacheEvictor cacheEvictor;
+    private final ReadCacheTtlProperties cacheTtlProperties;
 
     public AuthService(UserRepository userRepository,
                        JwtService jwtService,
@@ -52,7 +60,10 @@ public class AuthService {
                        AppSecurityContext securityContext,
                        MailVerificationService mailVerificationService,
                        AccessTokenRevocationStore revocationStore,
-                       ApplicationEventPublisher eventPublisher) {
+                       ApplicationEventPublisher eventPublisher,
+                       ReadCache readCache,
+                       TransactionAwareCacheEvictor cacheEvictor,
+                       ReadCacheTtlProperties cacheTtlProperties) {
         this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.authenticationManager = authenticationManager;
@@ -63,6 +74,9 @@ public class AuthService {
         this.mailVerificationService = mailVerificationService;
         this.revocationStore = revocationStore;
         this.eventPublisher = eventPublisher;
+        this.readCache = readCache;
+        this.cacheEvictor = cacheEvictor;
+        this.cacheTtlProperties = cacheTtlProperties;
     }
 
     /**
@@ -163,11 +177,17 @@ public class AuthService {
     @Transactional(readOnly = true)
     public UserProfileResponse getMe() {
         UUID userId = securityContext.getCurrentUserId();
-        // A valid token for a deleted user: the token outlives the row by up to its TTL.
-        // Answered as 401 rather than 404, because the caller is effectively not signed in.
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new UsernameNotFoundException("the signed-in user no longer exists"));
-        return UserProfileResponse.of(user);
+        String cacheKey = userId.toString();
+        return readCache.get(CacheNamespaces.USER_PROFILE, cacheKey, UserProfileResponse.class)
+                .orElseGet(() -> {
+                    // A valid token for a deleted user: the token outlives the row by up to its TTL.
+                    // Answered as 401 rather than 404, because the caller is effectively not signed in.
+                    User user = userRepository.findById(userId)
+                            .orElseThrow(() -> new UsernameNotFoundException("the signed-in user no longer exists"));
+                    UserProfileResponse profile = UserProfileResponse.of(user);
+                    readCache.put(CacheNamespaces.USER_PROFILE, cacheKey, profile, cacheTtlProperties.userProfile());
+                    return profile;
+                });
     }
 
     /**
@@ -181,6 +201,8 @@ public class AuthService {
         user.setUsername(request.username().trim());
         user.setBio(request.bio() != null && !request.bio().isBlank() ? request.bio().trim() : null);
         User saved = userRepository.saveAndFlush(user);
+        cacheEvictor.evictAfterCommit(CacheNamespaces.USER_PROFILE, saved.getId().toString());
+        eventPublisher.publishEvent(new UserProfileUpdatedEvent(saved.getId()));
         log.atInfo()
                 .setMessage("user profile updated")
                 .addKeyValue("userId", saved.getId())
@@ -210,6 +232,7 @@ public class AuthService {
         eventPublisher.publishEvent(new UserAccountDeletingEvent(userId, email));
         userRepository.deleteById(userId);
         userRepository.flush();
+        cacheEvictor.evictAfterCommit(CacheNamespaces.USER_PROFILE, userId.toString());
 
         eventPublisher.publishEvent(new AuditEvent(
                 "USER_DELETED",

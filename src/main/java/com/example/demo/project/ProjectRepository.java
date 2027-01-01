@@ -1,5 +1,6 @@
 package com.example.demo.project;
 
+import com.example.demo.project.dtos.ProjectMemberResponse;
 import com.example.demo.project.dtos.ProjectMemberSummary;
 import com.example.demo.project.enums.ProjectPriority;
 import com.example.demo.project.enums.ProjectStatus;
@@ -126,6 +127,30 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
         where p.id = :projectId
     """)
     List<UUID> findMemberIds(@Param("projectId") UUID projectId);
+
+    @Query(value = """
+        SELECT role
+        FROM projects_users
+        WHERE project_id = :projectId
+          AND user_id = :userId
+    """, nativeQuery = true)
+    Optional<String> findRoleName(@Param("projectId") UUID projectId, @Param("userId") UUID userId);
+
+    @Query(value = """
+        SELECT project_id
+        FROM projects_users
+        WHERE user_id = :userId
+    """, nativeQuery = true)
+    List<UUID> findProjectIdsByUserId(@Param("userId") UUID userId);
+
+    @Query("""
+        select new com.example.demo.project.dtos.ProjectMemberResponse(
+            key(m).id, key(m).username, key(m).email, value(m))
+        from Project p
+        join p.membersWithRole m
+        where p.id = :projectId
+    """)
+    List<ProjectMemberResponse> findMemberResponses(@Param("projectId") UUID projectId);
 
     @Modifying(clearAutomatically = true)
     @Query("DELETE FROM Project p WHERE p.id = :projectId AND p.version = :expectedVersion")
