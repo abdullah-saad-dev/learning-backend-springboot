@@ -14,7 +14,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 7,
+  "version": 8,
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -1335,7 +1335,7 @@
     {
       "id": 62,
       "type": "timeseries",
-      "title": "Read Cache Requests & Evictions (5m increase)",
+      "title": "Read Cache Requests, Coalesced & Evictions (5m increase)",
       "datasource": {
         "type": "prometheus",
         "uid": "managable-prometheus"
@@ -1356,6 +1356,11 @@
           "expr": "sum by (cache) (increase(cache_evictions_total[5m]))",
           "legendFormat": "{{cache}} evicted",
           "refId": "B"
+        },
+        {
+          "expr": "sum by (cache) (increase(cache_coalesced_total[5m]))",
+          "legendFormat": "{{cache}} coalesced",
+          "refId": "C"
         }
       ]
     }

@@ -411,6 +411,7 @@ class ObservabilityApiTest {
                 .contains("auth_otp_store_health")
                 .contains("cache_requests_total")
                 .contains("cache_evictions_total")
+                .contains("cache_coalesced_total")
                 .contains("cache_health")
                 .contains("auth_account_deleted_processed_total")
                 .contains("auth_account_deleted_deduplicated_total")
