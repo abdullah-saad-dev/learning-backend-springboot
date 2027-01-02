@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    uid: managable-tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false
+    jsonData:
+      tracesToMetrics:
+        datasourceUid: managable-prometheus
+      serviceMap:
+        datasourceUid: managable-prometheus
+      nodeGraph:
+        enabled: true

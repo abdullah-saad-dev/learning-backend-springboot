@@ -1,7 +1,7 @@
 # Optional override for scraping a Spring Boot instance running on the host (e.g. IntelliJ)
 # on management port 8090:
 #
-#   docker compose -f docker-compose.yml -f docker-compose.monitoring-local.yml up -d prometheus alertmanager grafana
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring-local.yml up -d prometheus alertmanager tempo grafana
 
 services:
   prometheus:
