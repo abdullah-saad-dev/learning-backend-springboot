@@ -89,6 +89,11 @@ public class PostgresTestContainer {
     }
 
     @Bean
+    DynamicPropertyRegistrar tracingTestDefaults() {
+        return registry -> registry.add("management.tracing.export.enabled", () -> false);
+    }
+
+    @Bean
     @Primary
     JavaMailSender testMailSender() {
         return new JavaMailSenderImpl() {

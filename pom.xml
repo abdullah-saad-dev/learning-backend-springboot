@@ -32,6 +32,7 @@
         <testcontainers.version>2.0.5</testcontainers.version>
         <resilience4j.version>2.4.0</resilience4j.version>
         <aws-sdk.version>2.61.7</aws-sdk.version>
+        <datasource-micrometer.version>2.1.1</datasource-micrometer.version>
     </properties>
     <dependencies>
         <dependency>
@@ -41,6 +42,15 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-opentelemetry</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>net.ttddyy.observation</groupId>
+            <artifactId>datasource-micrometer-spring-boot</artifactId>
+            <version>${datasource-micrometer.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

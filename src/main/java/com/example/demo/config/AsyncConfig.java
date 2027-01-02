@@ -7,10 +7,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.TaskDecorator;
+import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
 import org.springframework.scheduling.annotation.AsyncConfigurer;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
-import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -45,7 +45,9 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setThreadNamePrefix("email-worker-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(Math.max(awaitTerminationSeconds, 1));
-        executor.setTaskDecorator(mdcTaskDecorator());
+        TaskDecorator contextPropagating = new ContextPropagatingTaskDecorator();
+        TaskDecorator requestIdDecorator = requestIdMdcTaskDecorator();
+        executor.setTaskDecorator(runnable -> contextPropagating.decorate(requestIdDecorator.decorate(runnable)));
         executor.setRejectedExecutionHandler((runnable, pool) -> {
             log.atError()
                     .setMessage("email worker pool rejected task because capacity is exhausted")
@@ -74,23 +76,23 @@ public class AsyncConfig implements AsyncConfigurer {
                 .log();
     }
 
-    private static TaskDecorator mdcTaskDecorator() {
+    private static TaskDecorator requestIdMdcTaskDecorator() {
         return runnable -> {
-            Map<String, String> callerContext = MDC.getCopyOfContextMap();
+            String callerRequestId = MDC.get("requestId");
             return () -> {
-                Map<String, String> previousContext = MDC.getCopyOfContextMap();
+                String previousRequestId = MDC.get("requestId");
                 try {
-                    if (callerContext != null) {
-                        MDC.setContextMap(callerContext);
+                    if (callerRequestId != null) {
+                        MDC.put("requestId", callerRequestId);
                     } else {
-                        MDC.clear();
+                        MDC.remove("requestId");
                     }
                     runnable.run();
                 } finally {
-                    if (previousContext != null) {
-                        MDC.setContextMap(previousContext);
+                    if (previousRequestId != null) {
+                        MDC.put("requestId", previousRequestId);
                     } else {
-                        MDC.clear();
+                        MDC.remove("requestId");
                     }
                 }
             };
