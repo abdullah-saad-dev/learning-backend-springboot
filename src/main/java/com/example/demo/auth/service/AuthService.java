@@ -15,10 +15,10 @@ import com.example.demo.auth.exceptions.DuplicateEmailsException;
 import com.example.demo.auth.exceptions.InvalidPasswordException;
 import com.example.demo.auth.repository.UserRepository;
 import com.example.demo.auth.revocation.port.AccessTokenRevocationStore;
+import com.example.demo.cache.CacheAsideLoader;
 import com.example.demo.cache.CacheNamespaces;
 import com.example.demo.cache.ReadCacheTtlProperties;
 import com.example.demo.cache.TransactionAwareCacheEvictor;
-import com.example.demo.cache.port.ReadCache;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -48,7 +48,7 @@ public class AuthService {
     private final MailVerificationService mailVerificationService;
     private final AccessTokenRevocationStore revocationStore;
     private final ApplicationEventPublisher eventPublisher;
-    private final ReadCache readCache;
+    private final CacheAsideLoader cacheAsideLoader;
     private final TransactionAwareCacheEvictor cacheEvictor;
     private final ReadCacheTtlProperties cacheTtlProperties;
 
@@ -61,7 +61,7 @@ public class AuthService {
                        MailVerificationService mailVerificationService,
                        AccessTokenRevocationStore revocationStore,
                        ApplicationEventPublisher eventPublisher,
-                       ReadCache readCache,
+                       CacheAsideLoader cacheAsideLoader,
                        TransactionAwareCacheEvictor cacheEvictor,
                        ReadCacheTtlProperties cacheTtlProperties) {
         this.userRepository = userRepository;
@@ -74,7 +74,7 @@ public class AuthService {
         this.mailVerificationService = mailVerificationService;
         this.revocationStore = revocationStore;
         this.eventPublisher = eventPublisher;
-        this.readCache = readCache;
+        this.cacheAsideLoader = cacheAsideLoader;
         this.cacheEvictor = cacheEvictor;
         this.cacheTtlProperties = cacheTtlProperties;
     }
@@ -173,21 +173,24 @@ public class AuthService {
 
     /**
      * Loads the profile of the currently authenticated user.
+     * Intentionally omits {@code @Transactional} so warm cache hits and single-flight
+     * followers never borrow a HikariCP database connection.
      */
-    @Transactional(readOnly = true)
     public UserProfileResponse getMe() {
         UUID userId = securityContext.getCurrentUserId();
-        String cacheKey = userId.toString();
-        return readCache.get(CacheNamespaces.USER_PROFILE, cacheKey, UserProfileResponse.class)
-                .orElseGet(() -> {
+        return cacheAsideLoader.getOrLoad(
+                CacheNamespaces.USER_PROFILE,
+                userId.toString(),
+                UserProfileResponse.class,
+                cacheTtlProperties.userProfile(),
+                () -> {
                     // A valid token for a deleted user: the token outlives the row by up to its TTL.
                     // Answered as 401 rather than 404, because the caller is effectively not signed in.
                     User user = userRepository.findById(userId)
                             .orElseThrow(() -> new UsernameNotFoundException("the signed-in user no longer exists"));
-                    UserProfileResponse profile = UserProfileResponse.of(user);
-                    readCache.put(CacheNamespaces.USER_PROFILE, cacheKey, profile, cacheTtlProperties.userProfile());
-                    return profile;
-                });
+                    return UserProfileResponse.of(user);
+                }
+        );
     }
 
     /**

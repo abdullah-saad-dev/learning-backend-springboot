@@ -4,10 +4,10 @@ import com.example.demo.audit.AuditEvent;
 import com.example.demo.auth.AppSecurityContext;
 import com.example.demo.auth.entity.User;
 import com.example.demo.auth.repository.UserRepository;
+import com.example.demo.cache.CacheAsideLoader;
 import com.example.demo.cache.CacheNamespaces;
 import com.example.demo.cache.ReadCacheTtlProperties;
 import com.example.demo.cache.TransactionAwareCacheEvictor;
-import com.example.demo.cache.port.ReadCache;
 import com.example.demo.project.dtos.CreateProjectRequest;
 import com.example.demo.project.dtos.ProjectMemberResponse;
 import com.example.demo.project.dtos.ProjectResponse;
@@ -50,7 +50,7 @@ public class ProjectService {
     private final AppSecurityContext securityContext;
     private final UserRepository userRepository;
     private final ApplicationEventPublisher eventPublisher;
-    private final ReadCache readCache;
+    private final CacheAsideLoader cacheAsideLoader;
     private final TransactionAwareCacheEvictor cacheEvictor;
     private final ReadCacheTtlProperties cacheTtlProperties;
     private final ProjectSecurity projectSecurity;
@@ -58,7 +58,7 @@ public class ProjectService {
     public ProjectService(ProjectRepository projectRepository, TaskRepository taskRepository,
                           Clock clock, AppSecurityContext securityContext, UserRepository userRepository,
                           ApplicationEventPublisher eventPublisher,
-                          ReadCache readCache,
+                          CacheAsideLoader cacheAsideLoader,
                           TransactionAwareCacheEvictor cacheEvictor,
                           ReadCacheTtlProperties cacheTtlProperties,
                           ProjectSecurity projectSecurity) {
@@ -68,7 +68,7 @@ public class ProjectService {
         this.securityContext = securityContext;
         this.userRepository = userRepository;
         this.eventPublisher = eventPublisher;
-        this.readCache = readCache;
+        this.cacheAsideLoader = cacheAsideLoader;
         this.cacheEvictor = cacheEvictor;
         this.cacheTtlProperties = cacheTtlProperties;
         this.projectSecurity = projectSecurity;
@@ -316,19 +316,20 @@ public class ProjectService {
 
     /**
      * Lists all members and their assigned roles for a project visible to the current user.
+     * Intentionally omits {@code @Transactional} so warm cache hits and single-flight
+     * followers never borrow a HikariCP database connection.
      */
-    @Transactional(readOnly = true)
     public List<ProjectMemberResponse> getMembers(UUID projectId) {
         if (!projectSecurity.isMember(projectId)) {
             throw new ProjectNotFoundException("no project with id " + projectId);
         }
-        String cacheKey = projectId.toString();
-        return readCache.getList(CacheNamespaces.PROJECT_MEMBERS, cacheKey, ProjectMemberResponse.class)
-                .orElseGet(() -> {
-                    List<ProjectMemberResponse> members = projectRepository.findMemberResponses(projectId);
-                    readCache.put(CacheNamespaces.PROJECT_MEMBERS, cacheKey, members, cacheTtlProperties.projectMembers());
-                    return members;
-                });
+        return cacheAsideLoader.getListOrLoad(
+                CacheNamespaces.PROJECT_MEMBERS,
+                projectId.toString(),
+                ProjectMemberResponse.class,
+                cacheTtlProperties.projectMembers(),
+                () -> projectRepository.findMemberResponses(projectId)
+        );
     }
 
     /**

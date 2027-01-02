@@ -12,7 +12,8 @@ import java.time.Duration;
 public record ReadCacheTtlProperties(
         Duration userProfile,
         Duration projectRole,
-        Duration projectMembers
+        Duration projectMembers,
+        Double jitterRatio
 ) {
     public ReadCacheTtlProperties {
         if (userProfile == null || userProfile.isZero() || userProfile.isNegative()) {
@@ -24,5 +25,14 @@ public record ReadCacheTtlProperties(
         if (projectMembers == null || projectMembers.isZero() || projectMembers.isNegative()) {
             projectMembers = Duration.ofMinutes(5);
         }
+        if (jitterRatio == null) {
+            jitterRatio = 0.10;
+        } else {
+            jitterRatio = Math.min(Math.max(jitterRatio, 0.0), 0.5);
+        }
+    }
+
+    public double effectiveJitterRatio() {
+        return jitterRatio != null ? jitterRatio : 0.10;
     }
 }

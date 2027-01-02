@@ -1,9 +1,9 @@
 package com.example.demo.project;
 
 import com.example.demo.auth.AppSecurityContext;
+import com.example.demo.cache.CacheAsideLoader;
 import com.example.demo.cache.CacheNamespaces;
 import com.example.demo.cache.ReadCacheTtlProperties;
-import com.example.demo.cache.port.ReadCache;
 import com.example.demo.project.exceptions.ProjectNotFoundException;
 import org.springframework.stereotype.Component;
 
@@ -13,16 +13,16 @@ import java.util.UUID;
 public class ProjectSecurity {
     private final ProjectRepository projectRepository;
     private final AppSecurityContext securityContext;
-    private final ReadCache readCache;
+    private final CacheAsideLoader cacheAsideLoader;
     private final ReadCacheTtlProperties cacheTtlProperties;
 
     public ProjectSecurity(ProjectRepository projectRepository,
                            AppSecurityContext securityContext,
-                           ReadCache readCache,
+                           CacheAsideLoader cacheAsideLoader,
                            ReadCacheTtlProperties cacheTtlProperties) {
         this.projectRepository = projectRepository;
         this.securityContext = securityContext;
-        this.readCache = readCache;
+        this.cacheAsideLoader = cacheAsideLoader;
         this.cacheTtlProperties = cacheTtlProperties;
     }
 
@@ -32,22 +32,22 @@ public class ProjectSecurity {
 
     /**
      * Resolves a user's role in a project using a single cached {@code project-role} lookup
-     * ({@code MANAGER}, {@code MEMBER}, or {@code NONE}), falling back to PostgreSQL on miss
-     * or cache outage.
+     * ({@code MANAGER}, {@code MEMBER}, or {@code NONE}) with single-flight coalescing,
+     * falling back to PostgreSQL on miss or cache outage.
      */
     public CachedProjectRole resolveRole(UUID projectId, UUID userId) {
         if (projectId == null || userId == null) {
             return CachedProjectRole.NONE;
         }
-        String key = roleCacheKey(projectId, userId);
-        return readCache.get(CacheNamespaces.PROJECT_ROLE, key, CachedProjectRole.class)
-                .orElseGet(() -> {
-                    CachedProjectRole role = projectRepository.findRoleName(projectId, userId)
-                            .map(CachedProjectRole::valueOf)
-                            .orElse(CachedProjectRole.NONE);
-                    readCache.put(CacheNamespaces.PROJECT_ROLE, key, role, cacheTtlProperties.projectRole());
-                    return role;
-                });
+        return cacheAsideLoader.getOrLoad(
+                CacheNamespaces.PROJECT_ROLE,
+                roleCacheKey(projectId, userId),
+                CachedProjectRole.class,
+                cacheTtlProperties.projectRole(),
+                () -> projectRepository.findRoleName(projectId, userId)
+                        .map(CachedProjectRole::valueOf)
+                        .orElse(CachedProjectRole.NONE)
+        );
     }
 
     /**

@@ -28,7 +28,6 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -95,7 +94,7 @@ class ReadCacheIntegrationTest {
 
         assertThat(redisTemplate.hasKey(key)).isTrue();
         Long ttlSeconds = redisTemplate.getExpire(key, TimeUnit.SECONDS);
-        assertThat(ttlSeconds).isNotNull().isGreaterThan(0L).isLessThanOrEqualTo(600L);
+        assertThat(ttlSeconds).isNotNull().isBetween(530L, 660L);
         assertThat(requestCount(CacheNamespaces.USER_PROFILE, ReadCacheMetrics.OUTCOME_MISS)).isEqualTo(missesBefore + 1.0);
 
         // Second call: hit
@@ -242,7 +241,7 @@ class ReadCacheIntegrationTest {
                 .andExpect(jsonPath("$.length()").value(2));
         assertThat(redisTemplate.hasKey(membersKey)).isTrue();
         Long ttlSeconds = redisTemplate.getExpire(membersKey, TimeUnit.SECONDS);
-        assertThat(ttlSeconds).isNotNull().isGreaterThan(0L).isLessThanOrEqualTo(Duration.ofMinutes(5).toSeconds());
+        assertThat(ttlSeconds).isNotNull().isBetween(265L, 330L);
 
         // Second member call is a hit
         mvc.perform(get("/api/projects/" + projectId + "/members").with(as(BOB)))

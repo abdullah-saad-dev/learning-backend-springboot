@@ -25,11 +25,13 @@ public class ReadCacheMetrics {
     private final MeterRegistry meterRegistry;
     private final Map<String, Map<String, Counter>> requestCounters;
     private final Map<String, Counter> evictionCounters;
+    private final Map<String, Counter> coalescedCounters;
 
     public ReadCacheMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
         Map<String, Map<String, Counter>> reqMap = new HashMap<>();
         Map<String, Counter> evictMap = new HashMap<>();
+        Map<String, Counter> coalescedMap = new HashMap<>();
         for (String namespace : CacheNamespaces.ALL) {
             Map<String, Counter> outcomeMap = new HashMap<>();
             for (String outcome : OUTCOMES) {
@@ -44,9 +46,14 @@ public class ReadCacheMetrics {
                     .tag("cache", namespace)
                     .description("Explicit read-cache key evictions partitioned by namespace")
                     .register(meterRegistry));
+            coalescedMap.put(namespace, Counter.builder("cache.coalesced")
+                    .tag("cache", namespace)
+                    .description("Concurrent cache-miss reads coalesced into an in-flight single-flight load")
+                    .register(meterRegistry));
         }
         this.requestCounters = Map.copyOf(reqMap);
         this.evictionCounters = Map.copyOf(evictMap);
+        this.coalescedCounters = Map.copyOf(coalescedMap);
     }
 
     public void registerHealthGauge(Supplier<Number> healthSupplier) {
@@ -65,6 +72,19 @@ public class ReadCacheMetrics {
 
     public void recordError(String namespace) {
         recordRequest(namespace, OUTCOME_ERROR);
+    }
+
+    public void recordCoalesced(String namespace) {
+        Counter counter = coalescedCounters.get(namespace);
+        if (counter != null) {
+            counter.increment();
+            return;
+        }
+        Counter.builder("cache.coalesced")
+                .tag("cache", namespace)
+                .description("Concurrent cache-miss reads coalesced into an in-flight single-flight load")
+                .register(meterRegistry)
+                .increment();
     }
 
     public void recordEviction(String namespace, int count) {
