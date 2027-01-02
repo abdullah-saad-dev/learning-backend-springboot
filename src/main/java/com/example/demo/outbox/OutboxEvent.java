@@ -62,6 +62,9 @@ public class OutboxEvent {
     @Column(name = "request_id", length = 64)
     private String requestId;
 
+    @Column(name = "traceparent", length = 128)
+    private String traceparent;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 

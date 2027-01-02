@@ -1,8 +1,10 @@
 package com.example.demo.outbox;
 
 import com.example.demo.outbox.port.OutboxEmailMessage;
+import com.example.demo.tracing.port.TraceContextPropagator;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -10,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.util.Map;
 
 /**
  * Broker-agnostic, idempotent notification email delivery service.
@@ -30,6 +33,7 @@ public class EmailDeliveryService {
     private final Clock clock;
     private final OutboxMetrics metrics;
     private final String mailFrom;
+    private final TraceContextPropagator traceContextPropagator;
 
     public EmailDeliveryService(
             JavaMailSender mailSender,
@@ -38,12 +42,28 @@ public class EmailDeliveryService {
             Clock clock,
             OutboxMetrics metrics,
             @Value("${app.mail.from:no-reply@managable.local}") String mailFrom) {
+        this(mailSender, processedOutboxEventRepository, transactionTemplate, clock, metrics, mailFrom,
+                TraceContextPropagator.NO_OP);
+    }
+
+    @Autowired
+    public EmailDeliveryService(
+            JavaMailSender mailSender,
+            ProcessedOutboxEventRepository processedOutboxEventRepository,
+            TransactionTemplate transactionTemplate,
+            Clock clock,
+            OutboxMetrics metrics,
+            @Value("${app.mail.from:no-reply@managable.local}") String mailFrom,
+            TraceContextPropagator traceContextPropagator) {
         this.mailSender = mailSender;
         this.processedOutboxEventRepository = processedOutboxEventRepository;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
         this.metrics = metrics;
         this.mailFrom = mailFrom;
+        this.traceContextPropagator = traceContextPropagator != null
+                ? traceContextPropagator
+                : TraceContextPropagator.NO_OP;
     }
 
     /**
@@ -80,7 +100,13 @@ public class EmailDeliveryService {
             mail.setTo(message.to());
             mail.setSubject(message.subject());
             mail.setText(message.body());
-            mailSender.send(mail);
+            String notificationType = message.notificationType() != null ? message.notificationType() : "unknown";
+            traceContextPropagator.callInSpan("smtp.send",
+                    Map.of("notification.type", notificationType),
+                    () -> {
+                        mailSender.send(mail);
+                        return null;
+                    });
 
             transactionTemplate.executeWithoutResult(status ->
                     processedOutboxEventRepository.insertIgnore(message.eventId(), clock.instant()));

@@ -2,8 +2,10 @@ package com.example.demo.outbox;
 
 import com.example.demo.outbox.port.OutboxMessage;
 import com.example.demo.outbox.port.OutboxMessagePublisher;
+import com.example.demo.tracing.port.TraceContextPropagator;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -49,6 +51,7 @@ public class OutboxRelayService {
     private final int maxAttempts;
     private final List<Long> retryDelaysSeconds;
     private final long processingLeaseSeconds;
+    private final TraceContextPropagator traceContextPropagator;
 
     public OutboxRelayService(
             OutboxEventRepository outboxEventRepository,
@@ -62,6 +65,25 @@ public class OutboxRelayService {
             @Value("${app.outbox.max-attempts:6}") int maxAttempts,
             @Value("${app.outbox.retry-delays-seconds:30,120,600,1800,7200}") String retryDelaysConfig,
             @Value("${app.outbox.processing-lease-seconds:300}") long processingLeaseSeconds) {
+        this(outboxEventRepository, messagePublisher, transactionTemplate, emailTaskExecutor, clock, metrics,
+                relayEnabled, batchSize, maxAttempts, retryDelaysConfig, processingLeaseSeconds,
+                TraceContextPropagator.NO_OP);
+    }
+
+    @Autowired
+    public OutboxRelayService(
+            OutboxEventRepository outboxEventRepository,
+            OutboxMessagePublisher messagePublisher,
+            TransactionTemplate transactionTemplate,
+            @Qualifier("emailTaskExecutor") Executor emailTaskExecutor,
+            Clock clock,
+            OutboxMetrics metrics,
+            @Value("${app.outbox.relay-enabled:true}") boolean relayEnabled,
+            @Value("${app.outbox.batch-size:20}") int batchSize,
+            @Value("${app.outbox.max-attempts:6}") int maxAttempts,
+            @Value("${app.outbox.retry-delays-seconds:30,120,600,1800,7200}") String retryDelaysConfig,
+            @Value("${app.outbox.processing-lease-seconds:300}") long processingLeaseSeconds,
+            TraceContextPropagator traceContextPropagator) {
         this.outboxEventRepository = outboxEventRepository;
         this.messagePublisher = messagePublisher;
         this.transactionTemplate = transactionTemplate;
@@ -73,6 +95,9 @@ public class OutboxRelayService {
         this.maxAttempts = Math.max(maxAttempts, 1);
         this.retryDelaysSeconds = parseRetryDelays(retryDelaysConfig);
         this.processingLeaseSeconds = Math.max(processingLeaseSeconds, 1);
+        this.traceContextPropagator = traceContextPropagator != null
+                ? traceContextPropagator
+                : TraceContextPropagator.NO_OP;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -177,7 +202,12 @@ public class OutboxRelayService {
             if (job.requestId() != null && !job.requestId().isBlank()) {
                 MDC.put(REQUEST_ID_MDC_KEY, job.requestId());
             }
-            messagePublisher.publish(job);
+            Map<String, String> spanTags = Map.of(
+                    "outbox.event_type", job.eventType() != null ? job.eventType() : "UNKNOWN",
+                    "outbox.event_id", job.eventId() != null ? job.eventId().toString() : ""
+            );
+            traceContextPropagator.runInSpan("outbox.relay.publish", job.traceparent(), spanTags,
+                    () -> messagePublisher.publish(job));
             markSent(job);
         } catch (IllegalArgumentException ex) {
             markPermanentlyFailed(job.eventId(), ex.getMessage());
@@ -302,7 +332,8 @@ public class OutboxRelayService {
                 event.getAggregateId(),
                 event.getEventType(),
                 payload,
-                event.getRequestId()
+                event.getRequestId(),
+                event.getTraceparent()
         );
     }
 

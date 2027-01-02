@@ -4,10 +4,12 @@ import com.example.demo.storage.AvatarStorageMetrics;
 import com.example.demo.storage.StoredAvatar;
 import com.example.demo.storage.exceptions.AvatarStorageUnavailableException;
 import com.example.demo.storage.port.AvatarStorage;
+import com.example.demo.tracing.port.TraceContextPropagator;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -19,6 +21,7 @@ import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.PutBucketPolicyRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,6 +42,7 @@ public class S3AvatarStorage implements AvatarStorage {
     private final S3StorageProperties properties;
     private final AvatarStorageMetrics metrics;
     private final CircuitBreaker circuitBreaker;
+    private final TraceContextPropagator traceContextPropagator;
     private final String normalizedPublicBaseUrl;
     private final AtomicBoolean bucketReady = new AtomicBoolean(false);
 
@@ -46,10 +50,22 @@ public class S3AvatarStorage implements AvatarStorage {
                            S3StorageProperties properties,
                            AvatarStorageMetrics metrics,
                            @Qualifier("avatarStorageCircuitBreaker") CircuitBreaker circuitBreaker) {
+        this(s3Client, properties, metrics, circuitBreaker, TraceContextPropagator.NO_OP);
+    }
+
+    @Autowired
+    public S3AvatarStorage(S3Client s3Client,
+                           S3StorageProperties properties,
+                           AvatarStorageMetrics metrics,
+                           @Qualifier("avatarStorageCircuitBreaker") CircuitBreaker circuitBreaker,
+                           TraceContextPropagator traceContextPropagator) {
         this.s3Client = s3Client;
         this.properties = properties;
         this.metrics = metrics;
         this.circuitBreaker = circuitBreaker;
+        this.traceContextPropagator = traceContextPropagator != null
+                ? traceContextPropagator
+                : TraceContextPropagator.NO_OP;
         this.normalizedPublicBaseUrl = trimTrailingSlash(properties.publicBaseUrl());
     }
 
@@ -83,7 +99,12 @@ public class S3AvatarStorage implements AvatarStorage {
                         .contentType(contentType)
                         .cacheControl(CACHE_CONTROL_IMMUTABLE)
                         .build();
-                s3Client.putObject(request, RequestBody.fromBytes(imageBytes));
+                traceContextPropagator.callInSpan("s3.put_object",
+                        Map.of("s3.bucket", properties.bucket()),
+                        () -> {
+                            s3Client.putObject(request, RequestBody.fromBytes(imageBytes));
+                            return null;
+                        });
             });
             metrics.recordUpload();
             return new StoredAvatar(key, buildPublicUrl(key));
@@ -102,10 +123,15 @@ public class S3AvatarStorage implements AvatarStorage {
         }
         try {
             circuitBreaker.executeRunnable(() ->
-                    s3Client.deleteObject(DeleteObjectRequest.builder()
-                            .bucket(properties.bucket())
-                            .key(objectKey)
-                            .build())
+                    traceContextPropagator.callInSpan("s3.delete_object",
+                            Map.of("s3.bucket", properties.bucket()),
+                            () -> {
+                                s3Client.deleteObject(DeleteObjectRequest.builder()
+                                        .bucket(properties.bucket())
+                                        .key(objectKey)
+                                        .build());
+                                return null;
+                            })
             );
             metrics.recordDelete();
         } catch (CallNotPermittedException ex) {

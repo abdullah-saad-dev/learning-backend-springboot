@@ -6,8 +6,10 @@ import com.example.demo.outbox.OutboxEventCreatedEvent;
 import com.example.demo.outbox.OutboxEventRepository;
 import com.example.demo.outbox.OutboxStatus;
 import com.example.demo.outbox.port.OutboxMessage;
+import com.example.demo.tracing.port.TraceContextPropagator;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -32,13 +34,25 @@ public class AccountDeletionOutboxListener {
     private final OutboxEventRepository outboxEventRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final TraceContextPropagator traceContextPropagator;
 
     public AccountDeletionOutboxListener(OutboxEventRepository outboxEventRepository,
                                          ApplicationEventPublisher eventPublisher,
                                          Clock clock) {
+        this(outboxEventRepository, eventPublisher, clock, TraceContextPropagator.NO_OP);
+    }
+
+    @Autowired
+    public AccountDeletionOutboxListener(OutboxEventRepository outboxEventRepository,
+                                         ApplicationEventPublisher eventPublisher,
+                                         Clock clock,
+                                         TraceContextPropagator traceContextPropagator) {
         this.outboxEventRepository = outboxEventRepository;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.traceContextPropagator = traceContextPropagator != null
+                ? traceContextPropagator
+                : TraceContextPropagator.NO_OP;
     }
 
     @EventListener
@@ -63,6 +77,7 @@ public class AccountDeletionOutboxListener {
                 .attempts(0)
                 .nextAttemptAt(now)
                 .requestId(MDC.get(REQUEST_ID_MDC_KEY))
+                .traceparent(traceContextPropagator.currentTraceparent().orElse(null))
                 .createdAt(now)
                 .build());
 

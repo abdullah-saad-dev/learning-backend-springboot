@@ -13,8 +13,18 @@ public record OutboxMessage(
         UUID aggregateId,
         String eventType,
         Map<String, Object> payload,
-        String requestId
+        String requestId,
+        String traceparent
 ) {
     public static final String EVENT_EMAIL_NOTIFICATION = "EMAIL_NOTIFICATION";
     public static final String EVENT_USER_DELETED = "USER_DELETED";
+
+    public OutboxMessage(UUID eventId,
+                         String aggregateType,
+                         UUID aggregateId,
+                         String eventType,
+                         Map<String, Object> payload,
+                         String requestId) {
+        this(eventId, aggregateType, aggregateId, eventType, payload, requestId, null);
+    }
 }

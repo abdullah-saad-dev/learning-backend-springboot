@@ -10,8 +10,10 @@ import com.example.demo.outbox.OutboxStatus;
 import com.example.demo.project.Project;
 import com.example.demo.project.ProjectRepository;
 import com.example.demo.project.enums.ProjectRole;
+import com.example.demo.tracing.port.TraceContextPropagator;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -49,6 +51,7 @@ public class NotificationEventListener {
     private final OutboxEventRepository outboxEventRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final TraceContextPropagator traceContextPropagator;
 
     public NotificationEventListener(
             UserRepository userRepository,
@@ -57,11 +60,27 @@ public class NotificationEventListener {
             ApplicationEventPublisher eventPublisher,
             Clock clock
     ) {
+        this(userRepository, projectRepository, outboxEventRepository, eventPublisher, clock,
+                TraceContextPropagator.NO_OP);
+    }
+
+    @Autowired
+    public NotificationEventListener(
+            UserRepository userRepository,
+            ProjectRepository projectRepository,
+            OutboxEventRepository outboxEventRepository,
+            ApplicationEventPublisher eventPublisher,
+            Clock clock,
+            TraceContextPropagator traceContextPropagator
+    ) {
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
         this.outboxEventRepository = outboxEventRepository;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.traceContextPropagator = traceContextPropagator != null
+                ? traceContextPropagator
+                : TraceContextPropagator.NO_OP;
     }
 
     /**
@@ -237,6 +256,7 @@ public class NotificationEventListener {
                 .attempts(0)
                 .nextAttemptAt(now)
                 .requestId(MDC.get("requestId"))
+                .traceparent(traceContextPropagator.currentTraceparent().orElse(null))
                 .createdAt(now)
                 .build());
         eventPublisher.publishEvent(new OutboxEventCreatedEvent(saved.getId()));
